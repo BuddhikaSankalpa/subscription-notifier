@@ -147,7 +147,10 @@ async function handle(req: NextRequest, ctx: Params) {
         );
       const deviceId = previous?.deviceId ?? d.deviceId;
       await devices.updateOne(
-        { deviceId },
+        {
+          deviceId,
+          $or: [{ expired: { $ne: true } }, { endpoint: { $ne: d.endpoint } }],
+        },
         {
           $set: {
             ...d,
@@ -170,9 +173,24 @@ async function handle(req: NextRequest, ctx: Params) {
       return reply({ ok: true });
     }
     if (action === "test" && method === "POST") {
-      const ref = deviceRef.parse(await req.json()),
-        d = await devices.findOne({ ...ref, active: true });
+      const ref = device
+          .pick({ deviceId: true, endpoint: true })
+          .strict()
+          .parse(await req.json()),
+        d = await devices.findOne({
+          ...ref,
+          active: true,
+          expired: { $ne: true },
+        });
       if (!d) return error("Enable this device first.", 404);
+      if (!process.env.VAPID_SUBJECT?.trim())
+        return reply(
+          {
+            code: "missing_subject",
+            error: "Set VAPID_SUBJECT to a mailto: or HTTPS contact.",
+          },
+          500,
+        );
       const result = await sendPush(
         { endpoint: d.endpoint, keys: d.keys },
         {
@@ -187,16 +205,21 @@ async function handle(req: NextRequest, ctx: Params) {
           { _id: d._id, endpoint: d.endpoint },
           { $set: { active: false, expired: true, updatedAt: new Date() } },
         );
-      return result === "accepted"
-        ? reply({ ok: true })
-        : error(
-            result === "expired"
-              ? "Device subscription expired. Disable and enable again."
-              : result === "configuration"
-                ? "Check VAPID keys and contact subject."
-                : "Push service unavailable. Try again later.",
-            result === "expired" ? 410 : 503,
+      switch (result) {
+        case "accepted":
+          return reply({ ok: true });
+        case "expired":
+          return error(
+            "Device subscription expired. Disable and enable again.",
+            410,
           );
+        case "configuration":
+          return error("Check VAPID keys and VAPID_SUBJECT.", 500);
+        case "rejected":
+          return error("Push service rejected this subscription.", 422);
+        case "transient":
+          return error("Push service unavailable. Try again later.", 502);
+      }
     }
     return error("Unknown operation.", 404);
   } catch (e) {

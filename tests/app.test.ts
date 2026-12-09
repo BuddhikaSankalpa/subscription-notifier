@@ -4,6 +4,7 @@ import { NextRequest } from "next/server";
 import { localDate, schedule } from "../lib/dates";
 import { subscription, device } from "../lib/input";
 import { authReady, authorized, issue, originAllowed } from "../lib/auth";
+import push from "web-push";
 import { sendPush } from "../lib/push";
 import { GET as privateApi } from "../app/api/[action]/route";
 import { GET as cron } from "../app/api/cron/reminders/route";
@@ -137,15 +138,16 @@ test("completed URIs stay byte-for-byte intact; placeholders encode raw credenti
 });
 test("mock push outcomes distinguish expired, transient and configuration failures", async () => {
   process.env.VAPID_SUBJECT = "https://example.invalid/contact";
-  process.env.VAPID_PRIVATE_KEY = randomBytes(32).toString("base64url");
-  process.env.NEXT_PUBLIC_VAPID_PUBLIC_KEY =
-    randomBytes(65).toString("base64url");
+  const keys = push.generateVAPIDKeys();
+  process.env.VAPID_PRIVATE_KEY = keys.privateKey;
+  process.env.NEXT_PUBLIC_VAPID_PUBLIC_KEY = keys.publicKey;
   for (const [code, expected] of [
     [404, "expired"],
     [410, "expired"],
     [503, "transient"],
     [429, "transient"],
     [403, "configuration"],
+    [400, "rejected"],
   ] as const) {
     assert.equal(
       await sendPush(
