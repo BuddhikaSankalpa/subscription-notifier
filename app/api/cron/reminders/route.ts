@@ -1,5 +1,5 @@
 import { cronAuthorized } from "@/lib/auth";
-import { database } from "@/lib/db";
+import { database, setup, setupId } from "@/lib/db";
 import { scheduler } from "@/lib/scheduler";
 export const runtime = "nodejs";
 export const dynamic = "force-dynamic";
@@ -8,11 +8,18 @@ export async function GET(req: Request) {
   if (!cronAuthorized(req.headers.get("authorization")))
     return Response.json({ error: "Unauthorized" }, { status: 401 });
   try {
-    const result = await scheduler(await database());
-    return Response.json(result, {
-      status: result.failed || result.deferred ? 503 : 200,
-      headers: { "Cache-Control": "no-store" },
-    });
+    const db = await database();
+    if (!(await setup(db).findOne({ _id: setupId })))
+      return Response.json({ error: "Setup required." }, { status: 503 });
+    const result = await scheduler(db);
+    const { today, accepted, failed, deferred } = result;
+    return Response.json(
+      { today, accepted, failed, deferred },
+      {
+        status: result.failed || result.deferred ? 503 : 200,
+        headers: { "Cache-Control": "no-store" },
+      },
+    );
   } catch {
     return Response.json(
       {

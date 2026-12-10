@@ -1,6 +1,8 @@
 "use client";
 import { useEffect, useRef, useState } from "react";
 import { api, message } from "./client";
+import Settings from "./settings";
+import { changed } from "./fields";
 import Notifications from "./notifications";
 type Fields = {
   name: string;
@@ -17,7 +19,7 @@ type Item = Fields & {
 type Data = {
   today: string;
   items: Item[];
-  last: null | { at: string; ok: boolean; accepted: number; failed: number };
+  name: string;
   history: {
     _id: string;
     name: string;
@@ -33,19 +35,14 @@ const date = (s: string) =>
     year: "numeric",
     timeZone: "UTC",
   }).format(new Date(s + "T00:00:00Z"));
-const stamp = (s: string) =>
-  new Intl.DateTimeFormat("en-GB", {
-    timeZone: "Asia/Colombo",
-    dateStyle: "medium",
-    timeStyle: "short",
-  }).format(new Date(s));
 const defaults: Fields = {
   name: "",
   renewalDay: 1,
   reminderDaysBefore: 2,
   enabled: true,
 };
-export default function Dashboard() {
+export default function Dashboard({ accountId }: { accountId: string }) {
+  const [settings, setSettings] = useState(false);
   const [data, setData] = useState<Data>(),
     [err, setErr] = useState(""),
     [busy, setBusy] = useState(false),
@@ -85,6 +82,15 @@ export default function Dashboard() {
     );
     dialog.current?.showModal();
   }
+  if (settings && data)
+    return (
+      <Settings
+        id={accountId}
+        name={data.name}
+        close={() => setSettings(false)}
+        rename={(name) => setData({ ...data, name })}
+      />
+    );
   const next = data?.items[0];
   return (
     <main className="shell">
@@ -93,17 +99,24 @@ export default function Dashboard() {
           <img src="/icon-192.png" alt="" />
           Subscription Alert
         </div>
-        <button
-          disabled={busy}
-          onClick={() =>
-            act(async () => {
-              await api("logout", "POST");
-              location.replace("/login");
-            })
-          }
-        >
-          Sign out
-        </button>
+        <div className="actions">
+          <strong>{data?.name}</strong>
+          <button disabled={!data || busy} onClick={() => setSettings(true)}>
+            Account settings
+          </button>
+          <button
+            disabled={busy}
+            onClick={() =>
+              act(async () => {
+                await api("logout", "POST");
+                changed();
+                location.replace("/");
+              })
+            }
+          >
+            Switch account / Log out
+          </button>
+        </div>
       </header>
       <section className="hero">
         <p className="eyebrow">
@@ -211,17 +224,7 @@ export default function Dashboard() {
             <p className="eyebrow">Asia/Colombo</p>
             <h2>Daily schedule</h2>
             <p>Around 9 am each day</p>
-            <p className="muted">
-              {data
-                ? data.last
-                  ? (data.last.ok
-                      ? "Last check succeeded"
-                      : "Last check had issues") +
-                    " · " +
-                    stamp(data.last.at)
-                  : "No scheduler checks recorded."
-                : "Loading scheduler status…"}
-            </p>
+            <p className="muted">Preview today’s reminders for your account.</p>
             <button
               disabled={busy}
               onClick={() =>

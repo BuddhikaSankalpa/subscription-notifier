@@ -6,7 +6,9 @@ import { localDate } from "../lib/dates";
 test("dry run is read-only; expired provider response deactivates exactly the addressed endpoint", async () => {
   const today = localDate();
   const tomorrow = new Date(Date.parse(today + "T00:00:00Z") + 86400000);
+  const userId = new ObjectId();
   const sub = {
+    userId,
     _id: new ObjectId(),
     name: "Fixture",
     renewalDay: tomorrow.getUTCDate(),
@@ -14,6 +16,7 @@ test("dry run is read-only; expired provider response deactivates exactly the ad
     reminderDaysBefore: 2,
   };
   const device = {
+    userId,
     deviceId: crypto.randomUUID(),
     endpoint: "https://example.invalid/test",
     keys: {},
@@ -31,7 +34,8 @@ test("dry run is read-only; expired provider response deactivates exactly the ad
           toArray: async () =>
             collection === "subscriptions" ? [sub] : [device],
         }),
-        findOne: async () => null,
+        findOne: async () =>
+          collection === "pushSubscriptions" ? device : null,
         updateOne: async (
           filter: Record<string, unknown>,
           update: { $set: Record<string, unknown> },
@@ -59,6 +63,7 @@ test("dry run is read-only; expired provider response deactivates exactly the ad
     (u) => u.collection === "pushSubscriptions",
   );
   assert.deepEqual(deactivation?.filter, {
+    userId,
     deviceId: device.deviceId,
     endpoint: device.endpoint,
   });

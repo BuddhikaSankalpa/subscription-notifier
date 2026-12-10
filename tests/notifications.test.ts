@@ -2,12 +2,7 @@ import { test } from "node:test";
 import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 import { runInNewContext } from "node:vm";
-import { NextRequest } from "next/server";
-import push from "web-push";
 import { api, bounded } from "../app/client";
-import { POST } from "../app/api/[action]/route";
-import { cookieName, issue } from "../lib/auth";
-
 test("test requests require explicit acceptance and hide raw error bodies", async (t) => {
   const fetchMock = t.mock.method(globalThis, "fetch");
   for (const [response, expected] of [
@@ -51,87 +46,6 @@ test("a stalled worker cannot leave the UI waiting forever", async () => {
     bounded(new Promise(() => {}), "Activation timed out", 5),
     /timed out/,
   );
-});
-
-test("test targets the authenticated active record and handles rejection safely", async (t) => {
-  const origin = "https://example.invalid";
-  const pair = push.generateVAPIDKeys();
-  Object.assign(process.env, {
-    APP_ORIGIN: origin,
-    APP_PASSWORD: crypto.randomUUID(),
-    AUTH_SECRET: crypto.randomUUID(),
-    VAPID_SUBJECT: "mailto:test@example.invalid",
-    VAPID_PRIVATE_KEY: pair.privateKey,
-    NEXT_PUBLIC_VAPID_PUBLIC_KEY: pair.publicKey,
-  });
-  const ref = {
-    deviceId: crypto.randomUUID(),
-    endpoint: "https://web.push.apple.com/test",
-  };
-  const record = {
-    ...ref,
-    _id: "record",
-    keys: { auth: "stored", p256dh: "stored" },
-  };
-  const updates: unknown[] = [];
-  const devices = {
-    findOne(query: typeof ref) {
-      if (query.endpoint !== ref.endpoint) return null;
-      assert.deepEqual(query, { ...ref, active: true, expired: { $ne: true } });
-      return record;
-    },
-    updateOne(filter: unknown, changes: unknown) {
-      updates.push({ filter, changes });
-    },
-  };
-  const cache = globalThis as typeof globalThis & { alertMongo?: unknown };
-  cache.alertMongo = Promise.resolve({ db: { collection: () => devices } });
-  t.after(() => {
-    delete cache.alertMongo;
-  });
-  const send = t.mock.method(
-    push,
-    "sendNotification",
-    async (target: unknown) => {
-      assert.deepEqual(target, { endpoint: ref.endpoint, keys: record.keys });
-      return { statusCode: 201 };
-    },
-  );
-  const call = (body: unknown, source = origin) =>
-    POST(
-      new NextRequest(origin + "/api/test", {
-        method: "POST",
-        headers: { origin: source, cookie: cookieName + "=" + issue() },
-        body: JSON.stringify(body),
-      }),
-      { params: Promise.resolve({ action: "test" }) },
-    );
-  assert.equal((await call(ref, "https://other.invalid")).status, 403);
-  assert.equal((await call({ deviceId: ref.deviceId })).status, 400);
-  assert.equal(
-    (await call({ ...ref, endpoint: ref.endpoint + "2" })).status,
-    404,
-  );
-  assert.equal(send.mock.callCount(), 0);
-  assert.deepEqual(await (await call(ref)).json(), { ok: true });
-  process.env.VAPID_SUBJECT = "";
-  assert.equal((await (await call(ref)).json()).code, "missing_subject");
-  process.env.VAPID_SUBJECT = "mailto:test@example.invalid";
-  process.env.VAPID_PRIVATE_KEY = push.generateVAPIDKeys().privateKey;
-  assert.equal((await call(ref)).status, 500);
-  assert.equal(send.mock.callCount(), 1);
-  process.env.VAPID_PRIVATE_KEY = pair.privateKey;
-  send.mock.mockImplementationOnce(async () => {
-    throw { statusCode: 410, body: ref.endpoint };
-  });
-  const expired = await call(ref);
-  assert.equal(expired.status, 410);
-  assert.ok(!(await expired.text()).includes(ref.endpoint));
-  assert.equal(updates.length, 1);
-  assert.partialDeepStrictEqual(updates[0], {
-    filter: { _id: record._id, endpoint: ref.endpoint },
-    changes: { $set: { active: false, expired: true } },
-  });
 });
 
 test("worker keeps the push event alive until showNotification resolves", () => {

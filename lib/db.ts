@@ -1,5 +1,5 @@
 import "server-only";
-import { MongoClient, ObjectId, type Db } from "mongodb";
+import { MongoClient, type Db } from "mongodb";
 type State = {
   _id: string;
   at?: Date;
@@ -40,59 +40,6 @@ async function initialize() {
   try {
     await client.connect();
     const db = client.db(name);
-    await Promise.all([
-      db
-        .collection("pushSubscriptions")
-        .createIndex({ endpoint: 1 }, { unique: true }),
-      db
-        .collection("pushSubscriptions")
-        .createIndex({ deviceId: 1 }, { unique: true }),
-      db
-        .collection("reminderDeliveries")
-        .createIndex(
-          { subscriptionId: 1, renewal: 1, deviceId: 1 },
-          { unique: true },
-        ),
-      db.collection("reminderDeliveries").createIndex({ updatedAt: -1 }),
-      db
-        .collection("loginAttempts")
-        .createIndex({ expiresAt: 1 }, { expireAfterSeconds: 0 }),
-    ]);
-    if (!(await state(db).findOne({ _id: "initialized" }))) {
-      const session = client.startSession();
-      try {
-        await session.withTransaction(async () => {
-          if (await state(db).findOne({ _id: "initialized" }, { session }))
-            return;
-          await state(db).insertOne(
-            { _id: "initialized", at: new Date() },
-            { session },
-          );
-          for (const [i, n] of [
-            "Gemini Pro",
-            "ChatGPT",
-            "Apple TV",
-          ].entries()) {
-            await db
-              .collection("subscriptions")
-              .insertOne(
-                {
-                  _id: new ObjectId(),
-                  name: n,
-                  renewalDay: [9, 15, 19][i],
-                  reminderDaysBefore: 2,
-                  enabled: true,
-                  createdAt: new Date(),
-                  updatedAt: new Date(),
-                },
-                { session },
-              );
-          }
-        });
-      } finally {
-        await session.endSession();
-      }
-    }
     return { db, client };
   } catch (err) {
     await client.close();
@@ -110,4 +57,21 @@ export async function connection() {
 }
 export async function database() {
   return (await connection()).db;
+}
+
+export const setup = (db: Db) =>
+  db.collection<{
+    _id: string;
+    ownerId: import("mongodb").ObjectId;
+    count: number;
+    completedAt: Date;
+  }>("appState");
+export const setupId = "accounts-v1";
+export async function transaction<T>(
+  db: Db,
+  work: (session: import("mongodb").ClientSession) => Promise<T>,
+) {
+  return db.client.withSession((session) =>
+    session.withTransaction(() => work(session)),
+  );
 }

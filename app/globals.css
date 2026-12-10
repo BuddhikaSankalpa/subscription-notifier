@@ -389,3 +389,96 @@ li + li {
     grid-template-columns: repeat(2, minmax(0, 1fr));
   }
 }
+
+.chooser,
+.settings,
+.topbar,
+.actions,
+.password,
+form,
+.stack,
+.login-shell {
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+.login-shell {
+  grid-template-columns: minmax(0, 1fr);
+  justify-items: center;
+}
+.chooser {
+  width: min(100%, 31rem);
+  padding: clamp(1.1rem, 5vw, 2rem);
+  gap: 1rem;
+  grid-template-columns: minmax(0, 1fr);
+}
+.chooser .hero {
+  padding: 1.5rem;
+  margin: 0;
+  border-radius: 1.1rem;
+}
+.chooser .hero h1 {
+  font-size: clamp(2rem, 7vw, 2.8rem);
+  margin-top: 1.5rem;
+}
+.chooser .brand img {
+  width: 38px;
+  height: 38px;
+}
+.chooser .brand {
+  color: var(--accent);
+}
+.accounts {
+  display: grid;
+  gap: 0.65rem;
+  grid-template-columns: minmax(0, 1fr);
+}
+.accounts button {
+  display: grid;
+  grid-template-columns: 2.65rem minmax(0, 1fr) auto;
+  text-align: left;
+  gap: 0.9rem;
+  padding: 0.8rem 1rem;
+  border-radius: 1rem;
+}
+.accounts span {
+  display: grid;
+  place-content: center;
+  width: 2.65rem;
+  height: 2.65rem;
+  border-radius: 50%;
+  color: #163325;
+  background: var(--accent);
+  font-size: 1.25rem;
+}
+.accounts svg {
+  color: var(--muted);
+}
+.chooser button:disabled {
+  cursor: default;
+}
+.password > div {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) auto;
+  gap: 0.5rem;
+  margin-top: 0.4rem;
+}
+.settings {
+  max-width: 38rem;
+}
+.settings .hero h1 {
+  font-size: clamp(2.2rem, 7vw, 3.6rem);
+}
+.settings [role="status"],
+.chooser [role="status"] {
+  padding: 0.8rem;
+  background: var(--tint);
+  border-radius: 0.7rem;
+}
+.settings form,
+.settings .stack {
+  grid-template-columns: minmax(0, 1fr);
+}
+.topbar strong {
+  max-width: 100%;
+  color: var(--action);
+}

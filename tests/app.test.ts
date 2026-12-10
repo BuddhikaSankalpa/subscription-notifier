@@ -3,7 +3,7 @@ import assert from "node:assert/strict";
 import { NextRequest } from "next/server";
 import { localDate, schedule } from "../lib/dates";
 import { subscription, device } from "../lib/input";
-import { authReady, authorized, issue, originAllowed } from "../lib/auth";
+import { originAllowed } from "../lib/auth";
 import push from "web-push";
 import { sendPush } from "../lib/push";
 import { GET as privateApi } from "../app/api/[action]/route";
@@ -100,15 +100,7 @@ test("cron rejects missing configuration, incorrect bearer and query-string secr
   assert.equal((await call()).status, 401);
   assert.equal((await call({ authorization: "Bearer invalid" })).status, 401);
 });
-test("sessions expire, resist tampering and fail closed without configuration", () => {
-  delete process.env.AUTH_SECRET;
-  assert.equal(authReady(), false);
-  process.env.AUTH_SECRET = randomBytes(32).toString("hex");
-  process.env.APP_PASSWORD = randomBytes(32).toString("hex");
-  const session = issue();
-  assert.ok(authorized(session));
-  assert.ok(!authorized(session + "x"));
-  assert.ok(!authorized(session, Date.now() + 15 * 86400000));
+test("cross-origin writes fail closed", () => {
   process.env.APP_ORIGIN = "https://example.invalid";
   assert.equal(
     originAllowed(

@@ -1,18 +1,31 @@
 import { NextRequest, NextResponse } from "next/server";
-import { ObjectId } from "mongodb";
+import { ObjectId, MongoServerError } from "mongodb";
+import { randomUUID } from "node:crypto";
 import { z } from "zod";
 import {
-  authorized,
-  authReady,
+  authenticate,
   cookieName,
-  equal,
+  installCookie,
+  installationId,
+  digest,
   issue,
   lifetime,
   originAllowed,
+  Problem,
+  register,
+  revoke,
+  users,
+  throttle,
+  verifyPassword,
+  hashPassword,
+  names,
+  validatePassword,
+  withLogin,
 } from "@/lib/auth";
-import { database, state } from "@/lib/db";
+import { database, setup, setupId } from "@/lib/db";
+import { syncDevice } from "@/lib/devices";
 import { localDate, schedule, type Schedule } from "@/lib/dates";
-import { subscription, device, deviceRef, id } from "@/lib/input";
+import { subscription, device, id } from "@/lib/input";
 import { scheduler } from "@/lib/scheduler";
 import { sendPush } from "@/lib/push";
 export const dynamic = "force-dynamic";
@@ -22,69 +35,149 @@ const reply = (body: unknown, status = 200) =>
   NextResponse.json(body, { status, headers: { "Cache-Control": "no-store" } });
 const error = (message: string, status: number) =>
   reply({ error: message }, status);
+
+const cookie = {
+  httpOnly: true,
+  secure: process.env.NODE_ENV === "production",
+  sameSite: "strict" as const,
+  path: "/",
+};
+const password = z.string().min(1).max(1024);
 async function handle(req: NextRequest, ctx: Params) {
   const { action } = await ctx.params,
     method = req.method;
-  if (action !== "login" && !authorized(req.cookies.get(cookieName)?.value))
+  const token = req.cookies.get(cookieName)?.value;
+  const open = ["accounts", "login", "register"].includes(action);
+  if (!open && action !== "session" && !token)
     return error("Sign in required.", 401);
   if (method !== "GET" && !originAllowed(req))
     return error("Origin mismatch. Check APP_ORIGIN.", 403);
   try {
-    if (action === "login" && method === "POST") {
-      if (!authReady())
-        return error("Configure APP_PASSWORD and AUTH_SECRET.", 503);
-      const { password } = z
-        .object({ password: z.string().min(1).max(1024) })
+    const db = await database();
+    const migration = await setup(db).findOne({ _id: setupId });
+    if (!migration)
+      return error("Setup required. Account migration has not finished.", 503);
+    if (action === "accounts" && method === "GET") {
+      const list = await users(db)
+        .find({}, { projection: { name: 1 } })
+        .sort({ createdAt: 1 })
+        .toArray();
+      return reply({
+        accounts: list.map(({ _id, name }) => ({ id: String(_id), name })),
+      });
+    }
+    const deviceCookie = installationId(req.cookies.get(installCookie)?.value);
+    const auth =
+      token && deviceCookie
+        ? await authenticate(db, token, deviceCookie)
+        : null;
+    if (action === "session" && method === "GET")
+      return reply({ id: auth ? String(auth.user._id) : null });
+    if ((action === "login" || action === "register") && method === "POST") {
+      if (auth) return error("Switch accounts or log out first.", 409);
+      // A bounded set of buckets prevents bypass by inventing account IDs.
+      if (action === "register") {
+        await throttle(db, "register");
+        const body = z
+          .object({ name: z.string(), password })
+          .strict()
+          .parse(await req.json());
+        if (migration.count >= 5)
+          return error("All five accounts are in use.", 409);
+        const created = await register(db, body.name, body.password);
+        return reply({ id: created }, 201);
+      }
+      const body = z
+        .object({
+          id,
+          password,
+          existingPush: device
+            .omit({ deviceId: true })
+            .strict()
+            .optional()
+            .catch(undefined),
+        })
+        .strict()
         .parse(await req.json());
-      const db = await database(),
-        now = Date.now(),
-        windowMs = 900000;
-      const bucket = Math.floor(now / windowMs);
-      const attempts = db.collection<{
-        _id: string;
-        count: number;
-        expiresAt: Date;
-      }>("loginAttempts");
-      const record = await attempts.findOneAndUpdate(
-        { _id: "owner-" + bucket },
-        {
-          $inc: { count: 1 },
-          $setOnInsert: { expiresAt: new Date((bucket + 1) * windowMs) },
-        },
-        { upsert: true, returnDocument: "after" },
-      );
-      if (!record || record.count > 12)
-        return error("Too many attempts. Try again in 15 minutes.", 429);
-      if (!equal(password, process.env.APP_PASSWORD!))
+      const found = await users(db).findOne({ _id: new ObjectId(body.id) });
+      if (!found) return error("Select an existing account.", 400);
+      await throttle(db, "login-" + found._id);
+      if (!(await verifyPassword(body.password, found.passwordHash)))
         return error("Incorrect password.", 401);
+      const installation = deviceCookie ?? randomUUID();
+      const sessionToken = await issue(
+        db,
+        found,
+        installation,
+        body.existingPush,
+      );
       const res = reply({ ok: true });
-      res.cookies.set(cookieName, issue(), {
-        httpOnly: true,
-        secure: process.env.NODE_ENV === "production",
-        sameSite: "strict",
-        path: "/",
+      res.cookies.set(cookieName, sessionToken, {
+        ...cookie,
         maxAge: lifetime,
       });
+      res.cookies.set(
+        installCookie,
+        installation + "." + digest("install:" + installation),
+        { ...cookie, maxAge: 34560000 },
+      );
+      res.cookies.delete("sa_session");
       return res;
     }
-    if (action === "login") return error("Method not allowed", 405);
-    if (action === "logout" && method === "POST") {
-      const res = reply({ ok: true });
-      res.cookies.delete(cookieName);
-      return res;
+    if (!auth) return error("Sign in again.", 401);
+    const { login, user } = auth,
+      { userId, installation } = login;
+    // Reject stale tabs after the browser cookie changes. Never use this header as authority.
+    if (req.headers.get("x-account") !== String(userId))
+      return error("Account changed. Sign in again.", 401);
+    if (action === "name" && method === "PUT") {
+      const fields = names(
+        z
+          .object({ name: z.string() })
+          .strict()
+          .parse(await req.json()).name,
+      );
+      await users(db).updateOne(
+        { _id: userId, version: login.version },
+        { $set: { ...fields, updatedAt: new Date() } },
+      );
+      return reply({ name: fields.name });
     }
-    const db = await database(),
-      subs = db.collection("subscriptions"),
+    if (
+      (action === "logout" && method === "POST") ||
+      (action === "password" && method === "PUT")
+    ) {
+      let hash: string | undefined;
+      if (action === "password") {
+        await throttle(db, "password-" + userId);
+        const body = z
+          .object({ current: password, password, confirm: password })
+          .strict()
+          .parse(await req.json());
+        validatePassword(body.password);
+        if (body.password !== body.confirm)
+          return error("New passwords do not match.", 400);
+        if (!(await verifyPassword(body.current, user.passwordHash)))
+          return error("Current password is incorrect.", 400);
+        if (body.current === body.password)
+          return error("Choose a different new password.", 400);
+        hash = await hashPassword(body.password);
+      }
+      await revoke(db, login, !!hash, hash);
+      const result = reply({ ok: true });
+      result.cookies.delete(cookieName);
+      return result;
+    }
+    const subs = db.collection("subscriptions"),
       devices = db.collection("pushSubscriptions");
     if (action === "dashboard" && method === "GET") {
       const today = localDate();
-      const [items, last, history] = await Promise.all([
-        subs.find().toArray(),
-        state(db).findOne({ _id: "scheduler" }),
+      const [items, history] = await Promise.all([
+        subs.find({ userId }).toArray(),
         db
           .collection("reminderDeliveries")
           .find(
-            {},
+            { userId },
             { projection: { name: 1, renewal: 1, status: 1, updatedAt: 1 } },
           )
           .sort({ updatedAt: -1 })
@@ -96,16 +189,17 @@ async function handle(req: NextRequest, ctx: Params) {
         items: items
           .map((s) => ({ ...s, ...schedule(s as unknown as Schedule, today) }))
           .sort((a, b) => a.next.days - b.next.days),
-        last,
+        name: user.name,
         history,
       });
     }
     if (action === "diagnostic" && method === "GET")
-      return reply(await scheduler(db, true));
+      return reply(await scheduler(db, true, sendPush, userId));
     if (action === "subscriptions" && method === "POST") {
       const data = subscription.parse(await req.json());
       await subs.insertOne({
         ...data,
+        userId,
         createdAt: new Date(),
         updatedAt: new Date(),
       });
@@ -119,10 +213,10 @@ async function handle(req: NextRequest, ctx: Params) {
         _id = new ObjectId(id.parse(body.id));
       const count =
         method === "DELETE"
-          ? (await subs.deleteOne({ _id })).deletedCount
+          ? (await subs.deleteOne({ _id, userId })).deletedCount
           : (
               await subs.updateOne(
-                { _id },
+                { _id, userId },
                 {
                   $set: {
                     ...subscription.parse(body.data),
@@ -135,40 +229,16 @@ async function handle(req: NextRequest, ctx: Params) {
         ? reply({ ok: true })
         : error("Subscription no longer exists.", 404);
     }
-    if (action === "device" && method === "POST") {
-      const d = device.parse(await req.json()),
-        now = new Date();
-      // One canonical ID per browser endpoint. Reuse it when local storage was cleared.
-      const previous = await devices.findOne({ endpoint: d.endpoint });
-      if (previous?.expired)
-        return error(
-          "Device subscription expired. Disable and enable again.",
-          410,
-        );
-      const deviceId = previous?.deviceId ?? d.deviceId;
-      await devices.updateOne(
-        {
-          deviceId,
-          $or: [{ expired: { $ne: true } }, { endpoint: { $ne: d.endpoint } }],
-        },
-        {
-          $set: {
-            ...d,
-            deviceId,
-            active: true,
-            expired: false,
-            updatedAt: now,
-          },
-          $setOnInsert: { createdAt: now },
-        },
-        { upsert: true },
-      );
-      return reply({ deviceId });
-    }
+
+    if (action === "device" && method === "POST")
+      return reply(await syncDevice(db, login, await req.json()));
     if (action === "device" && method === "DELETE") {
-      const ref = deviceRef.parse(await req.json());
-      await devices.updateOne(ref, {
-        $set: { active: false, updatedAt: new Date() },
+      await withLogin(db, login, async (session) => {
+        await devices.updateOne(
+          { userId, installation, active: true },
+          { $set: { active: false, updatedAt: new Date() } },
+          { session },
+        );
       });
       return reply({ ok: true });
     }
@@ -179,6 +249,8 @@ async function handle(req: NextRequest, ctx: Params) {
           .parse(await req.json()),
         d = await devices.findOne({
           ...ref,
+          userId,
+          installation,
           active: true,
           expired: { $ne: true },
         });
@@ -202,7 +274,7 @@ async function handle(req: NextRequest, ctx: Params) {
       );
       if (result === "expired")
         await devices.updateOne(
-          { _id: d._id, endpoint: d.endpoint },
+          { _id: d._id, userId, installation, endpoint: d.endpoint },
           { $set: { active: false, expired: true, updatedAt: new Date() } },
         );
       switch (result) {
@@ -223,6 +295,14 @@ async function handle(req: NextRequest, ctx: Params) {
     }
     return error("Unknown operation.", 404);
   } catch (e) {
+    if (e instanceof Problem) return error(e.message, e.status);
+    if (e instanceof MongoServerError && e.code === 11000)
+      return error(
+        action === "device"
+          ? "Device already linked."
+          : "That name is already taken.",
+        409,
+      );
     if (e instanceof z.ZodError || e instanceof SyntaxError)
       return error("Invalid input. Check the fields and try again.", 400);
     return error(

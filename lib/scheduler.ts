@@ -9,7 +9,12 @@ import {
 import { localDate, schedule, type Schedule } from "./dates";
 import { state } from "./db";
 import { sendPush } from "./push";
-type Key = { subscriptionId: ObjectId; renewal: string; deviceId: string };
+type Key = {
+  userId: ObjectId;
+  subscriptionId: ObjectId;
+  renewal: string;
+  deviceId: string;
+};
 const retryable = ["transient", "configuration", "sending"];
 export const eligible = (now: Date) => ({
   status: { $in: retryable },
@@ -45,14 +50,20 @@ export async function claim(
     throw e;
   }
 }
-type Sub = Schedule & { _id: ObjectId; name: string };
+type Sub = Schedule & { userId: ObjectId; _id: ObjectId; name: string };
 type Device = {
+  userId: ObjectId;
   deviceId: string;
   endpoint: string;
   keys: { auth: string; p256dh: string };
   active: boolean;
 };
-export async function scheduler(db: Db, dry = false, send = sendPush) {
+export async function scheduler(
+  db: Db,
+  dry = false,
+  send = sendPush,
+  owner?: ObjectId,
+) {
   const started = new Date(),
     today = localDate(started),
     deliveries = db.collection("reminderDeliveries");
@@ -61,11 +72,15 @@ export async function scheduler(db: Db, dry = false, send = sendPush) {
     deferred = false;
   const due: { name: string; renewal: string; devices: number }[] = [];
   try {
+    const scope = { userId: owner ?? { $type: "objectId" as const } };
     const [subs, devices] = await Promise.all([
-      db.collection<Sub>("subscriptions").find({ enabled: true }).toArray(),
+      db
+        .collection<Sub>("subscriptions")
+        .find({ ...scope, enabled: true })
+        .toArray(),
       db
         .collection<Device>("pushSubscriptions")
-        .find({ active: true })
+        .find({ ...scope, active: true, expired: { $ne: true } })
         .toArray(),
     ]);
     for (const s of subs)
@@ -73,7 +88,9 @@ export async function scheduler(db: Db, dry = false, send = sendPush) {
         const row = { name: s.name, renewal: o.renewal, devices: 0 };
         due.push(row);
         for (const d of devices) {
+          if (!s.userId.equals(d.userId)) continue;
           const key = {
+            userId: s.userId,
             subscriptionId: s._id,
             renewal: o.renewal,
             deviceId: d.deviceId,
@@ -95,8 +112,31 @@ export async function scheduler(db: Db, dry = false, send = sendPush) {
           }
           const token = await claim(deliveries, key, s.name, new Date());
           if (!token) continue;
+          // Recheck the binding after claiming, since a phone can switch accounts mid-run.
+          const current = await db
+            .collection<Device>("pushSubscriptions")
+            .findOne({
+              userId: s.userId,
+              deviceId: d.deviceId,
+              endpoint: d.endpoint,
+              active: true,
+              expired: { $ne: true },
+            });
+          if (!current) {
+            await deliveries.updateOne(
+              { ...key, token },
+              {
+                $set: {
+                  status: "transient",
+                  updatedAt: new Date(),
+                  retryAt: new Date(Date.now() + 300000),
+                },
+              },
+            );
+            continue;
+          }
           row.devices++;
-          const result = await send(d, {
+          const result = await send(current, {
             title: s.name + " renewal",
             body:
               "Renews on " +
@@ -110,14 +150,12 @@ export async function scheduler(db: Db, dry = false, send = sendPush) {
             url: "/",
           });
           if (result === "expired")
-            await db
-              .collection("pushSubscriptions")
-              .updateOne(
-                { deviceId: d.deviceId, endpoint: d.endpoint },
-                {
-                  $set: { active: false, expired: true, updatedAt: new Date() },
-                },
-              );
+            await db.collection("pushSubscriptions").updateOne(
+              { userId: s.userId, deviceId: d.deviceId, endpoint: d.endpoint },
+              {
+                $set: { active: false, expired: true, updatedAt: new Date() },
+              },
+            );
           await deliveries.updateOne(
             { ...key, token },
             {

@@ -29,6 +29,7 @@ export async function api<T = Record<string, unknown>>(
   action: string,
   method = "GET",
   data?: unknown,
+  account?: string,
 ): Promise<T> {
   const push = action === "device" || action === "test";
   const controller = new AbortController();
@@ -39,7 +40,17 @@ export async function api<T = Record<string, unknown>>(
       credentials: "same-origin",
       redirect: "manual",
       signal: controller.signal,
-      headers: data === undefined ? {} : { "Content-Type": "application/json" },
+      headers: {
+        ...(data === undefined ? {} : { "Content-Type": "application/json" }),
+        ...(typeof window === "undefined"
+          ? {}
+          : {
+              "X-Account":
+                account ||
+                new URLSearchParams(window.location.search).get("dashboard") ||
+                "",
+            }),
+      },
       body: data === undefined ? undefined : JSON.stringify(data),
     });
     if (
@@ -48,7 +59,8 @@ export async function api<T = Record<string, unknown>>(
       (res.status >= 300 && res.status < 400) ||
       (res.status === 401 && action !== "login")
     ) {
-      if (!push && action !== "login") location.assign("/login");
+      if (action !== "login" && typeof window !== "undefined")
+        location.replace("/?expired=1");
       throw new RequestError(
         "Session expired or redirected. Sign in again.",
         401,
@@ -71,7 +83,9 @@ export async function api<T = Record<string, unknown>>(
         "400":
           "Invalid device subscription. Disable and enable notifications again.",
         "403": "Origin mismatch. Check APP_ORIGIN.",
-        "404": "Device registration missing or changed. Retry the test.",
+        "404": "Tap Enable notifications to link this device to your account.",
+        "409":
+          "Device is already linked. Switch accounts on this device first.",
         "410":
           "Device subscription expired. Disable and enable notifications again.",
         "422":

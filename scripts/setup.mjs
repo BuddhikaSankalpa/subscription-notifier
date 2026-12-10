@@ -27,7 +27,7 @@ function setup() {
     missing("VAPID_PRIVATE_KEY", keys.privateKey);
     missing("NEXT_PUBLIC_VAPID_PUBLIC_KEY", keys.publicKey);
   }
-  for (const k of ["CRON_SECRET", "AUTH_SECRET", "APP_PASSWORD"])
+  for (const k of ["CRON_SECRET", "AUTH_SECRET"])
     missing(k, randomBytes(32).toString("base64url"));
   let uriDb;
   try {

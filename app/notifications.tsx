@@ -1,15 +1,6 @@
 "use client";
 import { useEffect, useRef, useState } from "react";
 import { api, bounded, RequestError } from "./client";
-const storageKey = "alert.device";
-function deviceId() {
-  let id = localStorage.getItem(storageKey);
-  if (!id) {
-    id = crypto.randomUUID();
-    localStorage.setItem(storageKey, id);
-  }
-  return id;
-}
 function installNeeded() {
   return (
     (/iPad|iPhone|iPod/.test(navigator.userAgent) ||
@@ -28,7 +19,7 @@ function supported() {
     "Notification" in window
   );
 }
-async function register(sub: PushSubscription) {
+async function register(sub: PushSubscription, enable: boolean) {
   const key = process.env.NEXT_PUBLIC_VAPID_PUBLIC_KEY;
   if (!key)
     throw new RequestError("Missing public VAPID key. Rebuild the app.");
@@ -44,11 +35,10 @@ async function register(sub: PushSubscription) {
       "Device key changed. Disable notifications here, then enable again.",
     );
   const result = await api<{ deviceId: string }>("device", "POST", {
-    deviceId: deviceId(),
+    enable,
     endpoint: sub.endpoint,
     keys: sub.toJSON().keys,
   });
-  localStorage.setItem(storageKey, result.deviceId);
   return { deviceId: result.deviceId, endpoint: sub.endpoint };
 }
 
@@ -137,7 +127,7 @@ export default function Notifications() {
       setHasSub(!!sub);
       setCanEnable(!sub);
       if (operation === "disable") {
-        await api("device", "DELETE", { deviceId: deviceId() });
+        await api("device", "DELETE");
         if (
           sub &&
           !(await browserStep(() => sub!.unsubscribe(), "Unsubscribing"))
@@ -170,7 +160,7 @@ export default function Notifications() {
         setHasSub(true);
         setCanEnable(false);
       }
-      const ref = await register(sub);
+      const ref = await register(sub, operation === "enable");
       if (operation === "test") {
         await api("test", "POST", ref);
         setStatus("Test sent to push service. Check Notification Centre.");
@@ -178,6 +168,10 @@ export default function Notifications() {
         setStatus("Notifications enabled on this device.");
       }
     } catch (e) {
+      if (e instanceof RequestError && (e.status === 404 || e.status === 409)) {
+        setCanEnable(true);
+        setHasSub(false);
+      }
       setSignIn(e instanceof RequestError && e.status === 401);
       setStatus(
         e instanceof RequestError
@@ -231,6 +225,10 @@ export default function Notifications() {
           </li>
         </ol>
       </details>
+      <small>
+        Switching accounts or logging out stops reminders on this device.
+        Closing the app keeps them on.
+      </small>
       <small>
         Delivery requires network access. Focus and device settings can delay
         alerts.
