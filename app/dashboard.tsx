@@ -4,6 +4,7 @@ import { api, message } from "./client";
 import Settings from "./settings";
 import { changed } from "./fields";
 import Notifications from "./notifications";
+import AccountMenu from "./account-menu";
 import { reminderLabel, type ReminderConfig } from "@/lib/reminders";
 import { subscription } from "@/lib/input";
 type Fields = ReminderConfig & {
@@ -98,29 +99,21 @@ export default function Dashboard({ accountId }: { accountId: string }) {
   const next = data?.items[0];
   return (
     <main className="shell">
-      <header className="topbar">
+      <header className="topbar dashboard-header">
         <div className="brand">
           <img src="/icon-192.png" alt="" />
-          Subscription Alert
+          <span>Subscription Alert</span>
         </div>
-        <div className="actions">
-          <strong>{data?.name}</strong>
-          <button disabled={!data || busy} onClick={() => setSettings(true)}>
-            Account settings
-          </button>
-          <button
-            disabled={busy}
-            onClick={() =>
-              act(async () => {
-                await api("logout", "POST");
-                changed();
-                location.replace("/");
-              })
-            }
-          >
-            Switch account / Log out
-          </button>
-        </div>
+        <AccountMenu
+          name={data?.name}
+          busy={busy}
+          onSettings={() => setSettings(true)}
+          onLogout={() => void act(async () => {
+            await api("logout", "POST");
+            changed();
+            location.replace("/");
+          })}
+        />
       </header>
       <section className="hero">
         <p className="eyebrow">

@@ -107,6 +107,7 @@ try {
     viewport: { width: 375, height: 812 },
     colorScheme: "dark",
     permissions: [],
+    hasTouch: true,
   });
   page.setDefaultTimeout(10000);
   const click = async (name) =>
@@ -122,6 +123,12 @@ try {
       ),
       "Mobile overflow",
     );
+  const accountTrigger = page.getByRole("button", { name: /^Account menu(?: for .+)?$/ });
+  const accountAction = async name => {
+    await accountTrigger.click();
+    await page.getByRole("menuitem", { name, exact: true }).click();
+    assert.equal(await page.getByRole("menu").count(), 0);
+  };
   await page.goto(origin);
   await see("Fixture Owner");
   await fits();
@@ -136,6 +143,85 @@ try {
   await click("Unlock dashboard");
   await see("No subscriptions yet. Add one to track its next renewal.");
   await fits();
+  await accountAction("Account settings");
+  const longName = "AlexandriaMontgomeryDeSilvaFernandoJunior".slice(0, 40);
+  assert.equal(longName.length, 40);
+  await fill("name", longName);
+  await click("Save name");
+  await see("Name updated.");
+  await click("← Back to dashboard");
+  await accountTrigger.waitFor();
+  mkdirSync("test-results", { recursive: true });
+  for (const width of [320, 375, 390, 1280]) {
+    await page.setViewportSize({ width, height: width < 600 ? 812 : 900 });
+    await fits();
+    const header = page.locator(".dashboard-header"), brand = header.locator(".brand");
+    const headerBox = await header.boundingBox(), brandBox = await brand.boundingBox(), buttonBox = await accountTrigger.boundingBox();
+    assert.ok(headerBox.height <= 60, "Header should fit on one compact row");
+    assert.ok(buttonBox.width >= 44 && buttonBox.height >= 44, "Avatar touch target");
+    assert.ok(Math.abs(brandBox.y + brandBox.height / 2 - buttonBox.y - buttonBox.height / 2) <= 1, "Brand/avatar alignment");
+    assert.equal(await brand.locator("span").evaluate(el => el.scrollWidth <= el.clientWidth), true, "App title fits");
+    assert.equal(await accountTrigger.locator(".account-avatar").innerText(), "A");
+    assert.equal(await accountTrigger.locator(".account-trigger-name").isVisible(), width > 560);
+    if (width > 560) assert.equal(await accountTrigger.locator(".account-trigger-name").evaluate(el => el.scrollWidth > el.clientWidth), true, "Long desktop name truncates");
+    await accountTrigger.tap();
+    assert.equal(await accountTrigger.getAttribute("aria-expanded"), "true");
+    const menu = page.getByRole("menu", { name: "Account", exact: true });
+    assert.equal(await menu.getAttribute("id"), await accountTrigger.getAttribute("aria-controls"));
+    assert.equal(await menu.locator(".account-current-name").textContent(), longName);
+    const box = await menu.boundingBox();
+    assert.ok(box.x >= 0 && box.x + box.width <= width && box.y + box.height <= page.viewportSize().height, "Menu stays in viewport");
+    assert.equal(await menu.evaluate(el => getComputedStyle(el).backgroundColor), "rgb(25, 47, 38)");
+    for (const item of await menu.getByRole("menuitem").all()) {
+      const itemBox = await item.boundingBox();
+      assert.ok(itemBox.width >= 44 && itemBox.height >= 44, "Menu touch target");
+    }
+    assert.equal(await menu.evaluate(el => el.contains(document.elementFromPoint(el.getBoundingClientRect().x + 20, el.getBoundingClientRect().y + 20))), true, "Menu appears above dashboard");
+    await page.screenshot({ path: `test-results/account-menu-${width}.png` });
+    await page.keyboard.press("Escape");
+    assert.equal(await accountTrigger.getAttribute("aria-expanded"), "false");
+    assert.equal(await accountTrigger.evaluate(el => el === document.activeElement), true, "Escape restores focus");
+    await accountTrigger.tap();
+    await brand.click();
+    assert.equal(await accountTrigger.getAttribute("aria-expanded"), "false", "Outside click closes menu");
+    await accountTrigger.tap();
+    await accountTrigger.tap();
+    assert.equal(await accountTrigger.getAttribute("aria-expanded"), "false", "Avatar toggles menu");
+  }
+  await page.setViewportSize({ width: 375, height: 812 });
+  const settingsItem = page.getByRole("menuitem", { name: "Account settings", exact: true });
+  const logoutItem = page.getByRole("menuitem", { name: "Switch account / Log out", exact: true });
+  const focused = locator => locator.evaluate(el => el === document.activeElement);
+  await accountTrigger.focus();
+  await page.keyboard.press("ArrowDown");
+  assert.ok(await focused(settingsItem));
+  assert.equal(await settingsItem.evaluate(el => getComputedStyle(el).outlineStyle), "solid", "Visible keyboard focus");
+  await page.keyboard.press("ArrowDown"); assert.ok(await focused(logoutItem));
+  await page.keyboard.press("ArrowDown"); assert.ok(await focused(settingsItem));
+  await page.keyboard.press("ArrowUp"); assert.ok(await focused(logoutItem));
+  await page.keyboard.press("Home"); assert.ok(await focused(settingsItem));
+  await page.keyboard.press("End"); assert.ok(await focused(logoutItem));
+  await page.keyboard.press("Escape");
+  await page.keyboard.press("ArrowUp"); assert.ok(await focused(logoutItem));
+  await page.keyboard.press("Escape");
+  await page.keyboard.press("Enter"); assert.ok(await focused(settingsItem));
+  await page.keyboard.press("Shift+Tab");
+  assert.equal(await accountTrigger.getAttribute("aria-expanded"), "false");
+  assert.ok(await focused(accountTrigger));
+  await page.keyboard.press("Space");
+  await page.keyboard.press("Tab");
+  assert.equal(await accountTrigger.getAttribute("aria-expanded"), "false");
+  assert.ok(await focused(page.getByRole("button", { name: "＋ Add subscription", exact: true })), "Tab exits to dashboard");
+  await accountTrigger.click();
+  await page.getByRole("button", { name: "＋ Add subscription", exact: true }).focus();
+  assert.equal(await accountTrigger.getAttribute("aria-expanded"), "false", "Outside focus closes menu");
+  await page.emulateMedia({ colorScheme: "light" });
+  await accountTrigger.click();
+  assert.equal(await page.getByRole("menu").evaluate(el => getComputedStyle(el).backgroundColor), "rgb(25, 47, 38)");
+  await page.screenshot({ path: "test-results/account-menu-light-375.png" });
+  await page.keyboard.press("Escape");
+  await page.emulateMedia({ colorScheme: "dark" });
+  console.log("Account header passed at 320, 375, 390 and 1280 px: long names, touch targets, viewport, keyboard, focus, dismissal and themes.");
   await click("＋ Add subscription");
   const dialog = page.getByRole("dialog");
   await dialog.getByLabel("Name", { exact: true }).fill("Multi reminder fixture");
@@ -195,7 +281,7 @@ try {
   await see("2 days before renewal");
   await click("Edit"); await click("Cancel");
   console.log("Mobile Add/Edit, multiple values, validation, mode switching, hidden-value exclusion and layout passed.");
-  await click("Account settings");
+  await accountAction("Account settings");
   await fits();
   await fill("name", "Updated Account");
   await click("Save name");
@@ -207,8 +293,8 @@ try {
   await see("Password changed. Sign in with your new password.");
   await fill("password", fresh);
   await click("Unlock dashboard");
-  await see("Updated Account");
-  await click("Switch account / Log out");
+  await page.getByRole("button", { name: "Account menu for Updated Account", exact: true }).waitFor();
+  await accountAction("Switch account / Log out");
   await see("Choose an account");
   await see("Updated Account");
   await page.getByText("Fixture Owner", { exact: true }).click();
