@@ -482,3 +482,12 @@ form,
   max-width: 100%;
   color: var(--action);
 }
+.reminder-row {
+  display: flex;
+  align-items: end;
+  gap: 0.5rem;
+}
+.reminder-row label {
+  flex: 1;
+  min-width: 0;
+}

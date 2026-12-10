@@ -1,12 +1,23 @@
 import { z } from "zod";
+import { reminderConfig } from "./reminders";
 export const subscription = z
   .object({
     name: z.string().trim().min(1).max(80),
     renewalDay: z.number().int().min(1).max(31),
-    reminderDaysBefore: z.number().int().min(1).max(28).default(2),
+    reminderMode: z.enum(["days_before", "month_dates"]),
+    reminderValues: z.array(z.number()),
     enabled: z.boolean().default(true),
   })
-  .strict();
+  .strict()
+  .transform((s, ctx) => {
+    const parsed = reminderConfig.safeParse(s);
+    if (!parsed.success) {
+      for (const issue of parsed.error.issues)
+        ctx.addIssue({ code: "custom", path: issue.path, message: issue.message });
+      return z.NEVER;
+    }
+    return { ...s, ...parsed.data };
+  });
 export const id = z.string().regex(/^[a-f0-9]{24}$/);
 const endpoint = z
   .url()

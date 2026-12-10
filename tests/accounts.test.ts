@@ -7,7 +7,8 @@ import push from "web-push";
 import { GET as handler } from "../app/api/[action]/route";
 import { GET as cron } from "../app/api/cron/reminders/route";
 import { migrate } from "../lib/migration";
-import { claim, scheduler } from "../lib/scheduler";
+import { migrateReminders } from "../lib/reminder-migration";
+import { claim, scheduler, ledgerName, deliveryId as scheduledDeliveryId, type Delivery } from "../lib/scheduler";
 import { localDate } from "../lib/dates";
 import { digest, cookieName } from "../lib/auth";
 
@@ -22,7 +23,8 @@ const today = localDate(),
 const reminder = {
   name: "Private owner card",
   renewalDay: tomorrow.getUTCDate(),
-  reminderDaysBefore: 2,
+  reminderMode: "days_before" as const,
+  reminderValues: [2],
   enabled: true,
 };
 type Browser = { id: string; cookies: Record<string, string> };
@@ -86,7 +88,9 @@ test("multi-account flows on an isolated MongoDB replica set", async (t) => {
   const devices = db.collection("pushSubscriptions"),
     subs = db.collection("subscriptions"),
     history = db.collection("reminderDeliveries");
-  const original = (await subs.insertOne({ ...reminder })).insertedId;
+  const { reminderMode: _mode, reminderValues: _values, ...legacy } = reminder;
+  const original = (await subs.insertOne({ ...legacy, reminderDaysBefore: 2,
+    createdAt: new Date(Date.parse(today + "T00:00:00Z") - 7 * 86400000) })).insertedId;
   const deviceId = crypto.randomUUID();
   await devices.insertOne({ ...phone, deviceId, active: true });
   const delivery = {
@@ -134,6 +138,17 @@ test("multi-account flows on an isolated MongoDB replica set", async (t) => {
         _id: deliveryId,
         userId: new ObjectId(owner),
       });
+      const legacyReader = browser();
+      await login(legacyReader, owner);
+      const legacyItem = (await request(legacyReader, "dashboard")).body.items[0];
+      assert.equal(legacyItem.reminderMode, "days_before");
+      assert.deepEqual(legacyItem.reminderValues, [2]);
+      assert.equal((await request(legacyReader, "subscriptions", "POST", reminder)).status, 503);
+      assert.equal((await request(legacyReader, "diagnostic")).status, 503);
+      assert.equal((await cron(new Request(origin, {
+        headers: { authorization: "Bearer " + process.env.CRON_SECRET },
+      }))).status, 503);
+      await migrateReminders(db, true);
       assert.equal(
         (
           await scheduler(db, false, async () => {
@@ -186,6 +201,11 @@ test("multi-account flows on an isolated MongoDB replica set", async (t) => {
     "server scopes updates, deletes, diagnostics and account renames",
     async () => {
       const id = String(original);
+      for (const patch of [
+        { reminderValues: [] }, { reminderValues: [1, 1] }, { reminderValues: [1.5] },
+        { reminderValues: [0] }, { reminderValues: [29] }, { reminderMode: "invalid" },
+        { reminderDaysBefore: 2 },
+      ]) assert.equal((await request(a, "subscriptions", "POST", { ...reminder, ...patch })).status, 400);
       assert.equal(
         (await request(b, "subscriptions", "PUT", { id, data: reminder }))
           .status,
@@ -310,6 +330,8 @@ test("multi-account flows on an isolated MongoDB replica set", async (t) => {
         (await request(b, "subscriptions", "POST", bobData)).status,
         201,
       );
+      // Simulate an already active schedule; newly saved configurations begin tomorrow.
+      await subs.updateOne({ userId: new ObjectId(bob) }, { $set: { reminderActiveFrom: "2000-01-01" } });
       await db
         .collection<{ _id: string; expiresAt: Date }>("sessions")
         .updateOne(
@@ -338,7 +360,7 @@ test("multi-account flows on an isolated MongoDB replica set", async (t) => {
         ].sort(),
       );
       assert.equal(
-        await history.countDocuments({ userId: new ObjectId(bob) }),
+        await db.collection(ledgerName).countDocuments({ userId: new ObjectId(bob) }),
         1,
       );
       const resp = await cron(
@@ -436,11 +458,14 @@ test("multi-account flows on an isolated MongoDB replica set", async (t) => {
   );
   await t.test(
     "concurrent signups cannot exceed capacity, persistent throttles survive requests",
-    async () => {
+    async (check) => {
+      // Keep this check in one rate-limit bucket and independent of earlier requests.
+      const clock = Date.now();
+      check.mock.method(Date, "now", () => clock);
       const attempts = await Promise.all(["C", "D", "E", "F", "G"].map(signup));
       assert.equal(attempts.filter((x) => x.status === 201).length, 3);
       assert.equal(await db.collection("users").countDocuments(), 5);
-      for (let i = 0; i < 6; i++) await signup("  ");
+      for (let i = 0; i < 12; i++) await signup("  ");
       assert.equal((await signup("extra")).status, 429);
       const guest = browser();
       for (let i = 0; i < 12; i++) await login(guest, bob, "bad");
@@ -457,8 +482,11 @@ test("multi-account flows on an isolated MongoDB replica set", async (t) => {
           renewal: "2099-01-09",
         },
         now = new Date();
+      const stored = await subs.findOne({ _id: original });
       const run = (delay: number) =>
-        claim(history, key, "Lease", new Date(+now + delay));
+        claim(db, { ...reminder, _id: original, userId: new ObjectId(owner),
+          reminderActiveFrom: stored?.reminderActiveFrom }, key,
+          [{ renewal: key.renewal, reminder: "2099-01-07", days: 0 }], new Date(+now + delay));
       assert.equal(
         (await Promise.all(Array.from({ length: 8 }, () => run(0)))).filter(
           Boolean,
@@ -468,7 +496,7 @@ test("multi-account flows on an isolated MongoDB replica set", async (t) => {
       assert.ok(await run(91000));
       assert.ok(await run(182000));
       assert.equal(await run(273000), null);
-      assert.equal((await history.findOne(key))?.attempts, 3);
+      assert.equal((await db.collection<Delivery>(ledgerName).findOne({ _id: scheduledDeliveryId(key, "2099-01-07") }))?.attempts, 3);
     },
   );
 });

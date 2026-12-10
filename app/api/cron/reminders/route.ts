@@ -1,6 +1,6 @@
 import { cronAuthorized } from "@/lib/auth";
 import { database, setup, setupId } from "@/lib/db";
-import { scheduler } from "@/lib/scheduler";
+import { scheduler, reminderSetupId } from "@/lib/scheduler";
 export const runtime = "nodejs";
 export const dynamic = "force-dynamic";
 export const maxDuration = 60;
@@ -11,6 +11,8 @@ export async function GET(req: Request) {
     const db = await database();
     if (!(await setup(db).findOne({ _id: setupId })))
       return Response.json({ error: "Setup required." }, { status: 503 });
+    if (!(await db.collection<{ _id: string }>("appState").findOne({ _id: reminderSetupId })))
+      return Response.json({ error: "Reminder migration required." }, { status: 503 });
     const result = await scheduler(db);
     const { today, accepted, failed, deferred } = result;
     return Response.json(

@@ -56,15 +56,15 @@ test("catch up before renewal only, respect pauses and lead crossing months", ()
   );
 });
 test("input limits and push endpoint validation", () => {
-  const valid = { name: " Service ", renewalDay: 9 };
-  assert.equal(subscription.parse(valid).reminderDaysBefore, 2);
+  const valid = { name: " Service ", renewalDay: 9, reminderMode: "days_before", reminderValues: [2] };
+  assert.deepEqual(subscription.parse(valid).reminderValues, [2]);
   for (const patch of [
     { renewalDay: 0 },
     { renewalDay: 32 },
     { renewalDay: 1.1 },
     { name: " " },
-    { reminderDaysBefore: 29 },
-    { reminderDaysBefore: 0 },
+    { reminderValues: [29] },
+    { reminderValues: [0] },
   ])
     assert.equal(subscription.safeParse({ ...valid, ...patch }).success, false);
   assert.equal(

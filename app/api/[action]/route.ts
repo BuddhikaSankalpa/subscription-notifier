@@ -25,8 +25,10 @@ import {
 import { database, setup, setupId } from "@/lib/db";
 import { syncDevice } from "@/lib/devices";
 import { localDate, schedule, type Schedule } from "@/lib/dates";
+import { readReminders } from "@/lib/reminders";
+import { newSubscription, updateSubscription } from "@/lib/subscriptions";
 import { subscription, device, id } from "@/lib/input";
-import { scheduler } from "@/lib/scheduler";
+import { scheduler, ledgerName, reminderSetupId, type Delivery } from "@/lib/scheduler";
 import { sendPush } from "@/lib/push";
 export const dynamic = "force-dynamic";
 export const runtime = "nodejs";
@@ -172,7 +174,7 @@ async function handle(req: NextRequest, ctx: Params) {
       devices = db.collection("pushSubscriptions");
     if (action === "dashboard" && method === "GET") {
       const today = localDate();
-      const [items, history] = await Promise.all([
+      const [items, oldHistory, newHistory] = await Promise.all([
         subs.find({ userId }).toArray(),
         db
           .collection("reminderDeliveries")
@@ -183,26 +185,34 @@ async function handle(req: NextRequest, ctx: Params) {
           .sort({ updatedAt: -1 })
           .limit(8)
           .toArray(),
+        db.collection<Delivery>(ledgerName).find({ userId }, {
+          projection: { name: 1, renewal: 1, scheduledDate: 1, status: 1, updatedAt: 1, sourceLegacyId: 1 },
+        })
+          .sort({ updatedAt: -1 }).limit(8).toArray(),
       ]);
+      const imported = new Set(newHistory.map(r => r.sourceLegacyId));
+      const history = [...newHistory, ...oldHistory.filter(r => !imported.has(String(r._id)))]
+        .sort((a, b) => +b.updatedAt - +a.updatedAt).slice(0, 8);
       return reply({
         today,
         items: items
-          .map((s) => ({ ...s, ...schedule(s as unknown as Schedule, today) }))
+          .map((s) => {
+            const { reminderDaysBefore: _legacy, ...fields } = s;
+            return { ...fields, ...readReminders(s), ...schedule(s as unknown as Schedule, today) };
+          })
           .sort((a, b) => a.next.days - b.next.days),
         name: user.name,
         history,
       });
     }
+    if ((action === "diagnostic" || action === "subscriptions" && method !== "GET") &&
+        !(await db.collection<{ _id: string }>("appState").findOne({ _id: reminderSetupId })))
+      return error("Reminder migration required. Run the explicit reminder migration before editing or scheduling.", 503);
     if (action === "diagnostic" && method === "GET")
       return reply(await scheduler(db, true, sendPush, userId));
     if (action === "subscriptions" && method === "POST") {
       const data = subscription.parse(await req.json());
-      await subs.insertOne({
-        ...data,
-        userId,
-        createdAt: new Date(),
-        updatedAt: new Date(),
-      });
+      await subs.insertOne(newSubscription(data, userId));
       return reply({ ok: true }, 201);
     }
     if (
@@ -214,17 +224,7 @@ async function handle(req: NextRequest, ctx: Params) {
       const count =
         method === "DELETE"
           ? (await subs.deleteOne({ _id, userId })).deletedCount
-          : (
-              await subs.updateOne(
-                { _id, userId },
-                {
-                  $set: {
-                    ...subscription.parse(body.data),
-                    updatedAt: new Date(),
-                  },
-                },
-              )
-            ).matchedCount;
+          : await updateSubscription(db, userId, _id, subscription.parse(body.data));
       return count
         ? reply({ ok: true })
         : error("Subscription no longer exists.", 404);

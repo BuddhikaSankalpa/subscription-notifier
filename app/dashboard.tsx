@@ -4,16 +4,17 @@ import { api, message } from "./client";
 import Settings from "./settings";
 import { changed } from "./fields";
 import Notifications from "./notifications";
-type Fields = {
+import { reminderLabel, type ReminderConfig } from "@/lib/reminders";
+import { subscription } from "@/lib/input";
+type Fields = ReminderConfig & {
   name: string;
   renewalDay: number;
-  reminderDaysBefore: number;
   enabled: boolean;
 };
 type Item = Fields & {
   _id: string;
   next: { renewal: string; days: number };
-  nextReminder: string;
+  nextReminder?: string;
   due: { renewal: string }[];
 };
 type Data = {
@@ -24,6 +25,7 @@ type Data = {
     _id: string;
     name: string;
     renewal: string;
+    scheduledDate?: string;
     status: string;
     updatedAt: string;
   }[];
@@ -38,7 +40,8 @@ const date = (s: string) =>
 const defaults: Fields = {
   name: "",
   renewalDay: 1,
-  reminderDaysBefore: 2,
+  reminderMode: "days_before",
+  reminderValues: [2],
   enabled: true,
 };
 export default function Dashboard({ accountId }: { accountId: string }) {
@@ -75,7 +78,8 @@ export default function Dashboard({ accountId }: { accountId: string }) {
         ? {
             name: s.name,
             renewalDay: s.renewalDay,
-            reminderDaysBefore: s.reminderDaysBefore,
+            reminderMode: s.reminderMode,
+            reminderValues: [...s.reminderValues],
             enabled: s.enabled,
           }
         : defaults,
@@ -166,6 +170,7 @@ export default function Dashboard({ accountId }: { accountId: string }) {
                     {s.enabled ? "Reminders on" : "Paused"}
                   </span>
                 </div>
+                <p className="muted">{reminderLabel(s)}</p>
                 <dl className="details">
                   <div>
                     <dt>Next renewal</dt>
@@ -179,7 +184,7 @@ export default function Dashboard({ accountId }: { accountId: string }) {
                   </div>
                   <div>
                     <dt>Next scheduled reminder</dt>
-                    <dd>{s.enabled ? date(s.nextReminder) : "Paused"}</dd>
+                    <dd>{s.enabled && s.nextReminder ? date(s.nextReminder) : "Paused"}</dd>
                   </div>
                 </dl>
                 <div className="actions">
@@ -193,7 +198,8 @@ export default function Dashboard({ accountId }: { accountId: string }) {
                           data: {
                             name: s.name,
                             renewalDay: s.renewalDay,
-                            reminderDaysBefore: s.reminderDaysBefore,
+                            reminderMode: s.reminderMode,
+                            reminderValues: s.reminderValues,
                             enabled: !s.enabled,
                           },
                         });
@@ -261,7 +267,7 @@ export default function Dashboard({ accountId }: { accountId: string }) {
                 <div key={h._id}>
                   <strong>{h.name}</strong>
                   <p>
-                    {date(h.renewal)} ·{" "}
+                    {h.scheduledDate ? "Alert " + date(h.scheduledDate) : date(h.renewal)} ·{" "}
                     {h.status === "accepted"
                       ? "Push service accepted"
                       : h.status}
@@ -281,11 +287,16 @@ export default function Dashboard({ accountId }: { accountId: string }) {
         <form
           onSubmit={(e) => {
             e.preventDefault();
+            const parsed = subscription.safeParse(draft);
+            if (!parsed.success) {
+              setErr(parsed.error.issues.map(issue => issue.message).join(" "));
+              return;
+            }
             act(async () => {
               await api(
                 "subscriptions",
                 editing ? "PUT" : "POST",
-                editing ? { id: editing._id, data: draft } : draft,
+                editing ? { id: editing._id, data: parsed.data } : parsed.data,
               );
               dialog.current?.close();
               await refresh();
@@ -303,23 +314,54 @@ export default function Dashboard({ accountId }: { accountId: string }) {
               onChange={(e) => setDraft({ ...draft, name: e.target.value })}
             />
           </label>
-          {(["renewalDay", "reminderDaysBefore"] as const).map((k) => (
-            <label key={k}>
-              {k === "renewalDay"
-                ? "Monthly renewal day (1–31)"
-                : "Days before renewal (1–28)"}
+          <label>
+              Monthly renewal day (1–31)
               <input
                 required
                 type="number"
                 min={1}
-                max={k === "renewalDay" ? 31 : 28}
-                value={draft[k] || ""}
+                max={31}
+                step={1}
+                value={draft.renewalDay || ""}
                 onChange={(e) =>
-                  setDraft({ ...draft, [k]: Number(e.target.value) })
+                  setDraft({ ...draft, renewalDay: Number(e.target.value) })
                 }
               />
-            </label>
+          </label>
+          <label>
+            Reminder type
+            <select aria-label="Reminder type" value={draft.reminderMode} onChange={e => {
+              const mode = e.target.value as ReminderConfig["reminderMode"];
+              setDraft({ ...draft, reminderMode: mode, reminderValues: [mode === "days_before" ? 2 : 1] });
+              setErr("");
+            }}>
+              <option value="days_before">Days before renewal</option>
+              <option value="month_dates">Alert date</option>
+            </select>
+          </label>
+          <p id="reminder-help" className="muted">
+            {draft.reminderMode === "month_dates"
+              ? "Independent monthly alert dates, before, on, or after renewal. Dates missing from a short month use its last day; matching dates send one alert."
+              : "Calendar days before each monthly renewal, including dates in the previous month or year."}
+            {" "}New or changed schedules start tomorrow in Colombo.
+          </p>
+          {draft.reminderValues.map((value, index) => (
+            <div className="reminder-row" key={index}>
+              <label>
+                {draft.reminderMode === "month_dates" ? "Alert date (1–31)" : "Days before renewal (1–28)"}
+                <input required type="number" min={1} step={1}
+                  max={draft.reminderMode === "month_dates" ? 31 : 28}
+                  aria-describedby="reminder-help"
+                  value={value || ""}
+                  onChange={e => setDraft({ ...draft, reminderValues: draft.reminderValues.map((v, i) => i === index ? Number(e.target.value) : v) })}
+                />
+              </label>
+              {index > 0 && <button type="button" aria-label={`Remove reminder ${index + 1}`}
+                onClick={() => setDraft({ ...draft, reminderValues: draft.reminderValues.filter((_, i) => i !== index) })}>Remove</button>}
+            </div>
           ))}
+          <button type="button" disabled={draft.reminderValues.length >= (draft.reminderMode === "month_dates" ? 31 : 28)}
+            onClick={() => setDraft({ ...draft, reminderValues: [...draft.reminderValues, 0] })}>+ Add reminder</button>
           <label>
             <input
               type="checkbox"

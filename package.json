@@ -8,6 +8,7 @@
   "scripts": {
     "setup": "node scripts/setup.mjs",
     "migrate": "node --conditions=react-server --import tsx scripts/migrate.ts",
+    "migrate:reminders": "node --conditions=react-server --import tsx scripts/migrate-reminders.ts",
     "dev": "next dev",
     "build": "next build",
     "start": "next start",

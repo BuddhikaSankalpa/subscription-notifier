@@ -3,7 +3,7 @@ import { MongoMemoryReplSet } from "mongodb-memory-server-core";
 import { chromium } from "playwright-core";
 import { randomUUID } from "node:crypto";
 import { spawn, execFileSync } from "node:child_process";
-import { mkdtempSync, writeFileSync, unlinkSync, rmdirSync } from "node:fs";
+import { mkdtempSync, mkdirSync, writeFileSync, unlinkSync, rmdirSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 import { createRequire } from "node:module";
@@ -67,6 +67,15 @@ try {
     assert.ok(output.includes(expected) && !output.includes(password));
   }
   console.log("Fixture CLI dry run, apply and repeat passed.");
+  for (const [mode, expected] of [["--dry-run", "dry run"], ["--apply", "migration complete"], ["--apply", "already migrated"]]) {
+    const migrationEnv = { ...env };
+    delete migrationEnv.MONGODB_URI;
+    delete migrationEnv.MONGODB_DB_NAME;
+    const output = execFileSync(process.execPath, ["--conditions=react-server", "--import",
+      import.meta.resolve("tsx"), resolve("scripts/migrate-reminders.ts"), mode],
+      { cwd: folder, env: migrationEnv, encoding: "utf8", windowsHide: true });
+    assert.ok(output.includes(expected));
+  }
   server = spawn(
     process.execPath,
     [
@@ -127,6 +136,65 @@ try {
   await click("Unlock dashboard");
   await see("No subscriptions yet. Add one to track its next renewal.");
   await fits();
+  await click("＋ Add subscription");
+  const dialog = page.getByRole("dialog");
+  await dialog.getByLabel("Name", { exact: true }).fill("Multi reminder fixture");
+  await dialog.getByLabel("Monthly renewal day (1–31)", { exact: true }).fill("15");
+  const offsets = dialog.getByLabel("Days before renewal (1–28)", { exact: true });
+  await offsets.nth(0).fill("7");
+  await click("+ Add reminder");
+  await offsets.nth(1).fill("7");
+  await click("Save subscription");
+  await see("Remove duplicate reminder values.");
+  await offsets.nth(1).fill("3");
+  await click("+ Add reminder");
+  assert.equal(await offsets.nth(2).evaluate(input => input.validity.valueMissing), true);
+  await offsets.nth(2).fill("1.5");
+  assert.equal(await offsets.nth(2).evaluate(input => input.validity.stepMismatch), true);
+  await offsets.nth(2).fill("29");
+  assert.equal(await offsets.nth(2).evaluate(input => input.validity.rangeOverflow), true);
+  await offsets.nth(2).fill("1");
+  await fits();
+  const save = async () => {
+    const response = page.waitForResponse(r => r.url().endsWith("/api/subscriptions") && ["POST", "PUT"].includes(r.request().method()));
+    await click("Save subscription");
+    const res = await response;
+    assert.ok(res.ok());
+    return res.request().postDataJSON();
+  };
+  const created = await save();
+  assert.deepEqual(created.reminderValues, [1, 3, 7]);
+  assert.equal(created.reminderMode, "days_before");
+  assert.equal(created.reminderDaysBefore, undefined);
+  await see("7, 3, 1 days before renewal");
+  await click("Edit");
+  assert.equal(await offsets.count(), 3);
+  await dialog.getByLabel("Reminder type", { exact: true }).selectOption("month_dates");
+  const dates = dialog.getByLabel("Alert date (1–31)", { exact: true });
+  assert.equal(await dates.count(), 1);
+  await dates.nth(0).fill("5");
+  await click("+ Add reminder"); await dates.nth(1).fill("10");
+  await click("+ Add reminder"); await dates.nth(2).fill("13");
+  await click("+ Add reminder"); await click("Remove reminder 4");
+  await fits();
+  mkdirSync("test-results", { recursive: true });
+  await page.screenshot({ path: "test-results/reminders-month-dates-mobile.png", fullPage: true });
+  const edited = await save();
+  assert.deepEqual(edited.data.reminderValues, [5, 10, 13]);
+  assert.equal(edited.data.reminderMode, "month_dates");
+  assert.equal(edited.data.reminderDaysBefore, undefined);
+  await see("Monthly alerts: 5, 10, 13");
+  await click("Edit");
+  assert.equal(await dates.count(), 3);
+  await dialog.getByLabel("Reminder type", { exact: true }).selectOption("days_before");
+  assert.equal(await offsets.count(), 1);
+  assert.equal(await offsets.nth(0).inputValue(), "2");
+  const switched = await save();
+  assert.deepEqual(switched.data.reminderValues, [2]);
+  assert.equal(switched.data.reminderMode, "days_before");
+  await see("2 days before renewal");
+  await click("Edit"); await click("Cancel");
+  console.log("Mobile Add/Edit, multiple values, validation, mode switching, hidden-value exclusion and layout passed.");
   await click("Account settings");
   await fits();
   await fill("name", "Updated Account");
