@@ -2,6 +2,7 @@
 import { useState } from "react";
 import { Name, Password, changed } from "./fields";
 import { api, message } from "./client";
+import { passwordChange, passwordHelp } from "@/lib/password";
 export default function Settings({
   name,
   id,
@@ -22,8 +23,10 @@ export default function Settings({
     setSuccess("");
     try {
       const values = Object.fromEntries(new FormData(form));
-      if (action === "password" && values.password !== values.confirm)
-        throw Error("New passwords do not match.");
+      if (action === "password") {
+        const parsed = passwordChange.safeParse(values);
+        if (!parsed.success) throw Error(parsed.error.issues[0].message);
+      }
       const result = await api<{ name: string }>(action, "PUT", values);
       if (action === "name") {
         rename(result.name);
@@ -72,11 +75,10 @@ export default function Settings({
           }}
         >
           <h2>Change password</h2>
-          <Password name="current" label="Current password" />
           <Password fresh label="New password" />
           <Password fresh name="confirm" label="Confirm new password" />
           <small>
-            Use 10–256 characters. You’ll need to sign in again on every device
+            {passwordHelp} You’ll need to sign in again on every device
             and re-enable notifications here.
           </small>
           <button type="submit" disabled={!!busy}>

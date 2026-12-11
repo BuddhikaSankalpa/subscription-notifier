@@ -424,38 +424,71 @@ test("multi-account flows on an isolated MongoDB replica set", async (t) => {
     },
   );
   await t.test(
-    "password change checks current and confirmation, invalidates every session",
+    "authenticated password change preserves isolation and invalidates every session",
     async () => {
-      const third = browser();
+      const third = browser(), expired = browser();
       await login(third, owner);
-      const update = { current: password, password: next, confirm: next };
-      assert.equal(
-        (
-          await request(other, "password", "PUT", {
-            ...update,
-            current: "wrong",
-          })
-        ).status,
-        400,
+      await login(expired, owner);
+      await db.collection<{ _id: string; expiresAt: Date }>("sessions").updateOne(
+        { _id: digest(expired.cookies[cookieName]) },
+        { $set: { expiresAt: new Date(0) } },
       );
-      assert.equal(
-        (
-          await request(other, "password", "PUT", {
-            ...update,
-            confirm: "wrong",
-          })
-        ).status,
-        400,
-      );
-      assert.equal(
-        (await request(other, "password", "PUT", update)).status,
-        200,
-      );
-      assert.equal((await request(third, "dashboard")).status, 401);
+      // Five characters, including significant leading and trailing spaces.
+      const fresh = " a b ";
+      const update = { password: fresh, confirm: fresh };
+      const bobBefore = await db.collection("users").findOne({ _id: new ObjectId(bob) });
+      const ownerBefore = await db.collection("users").findOne({ _id: new ObjectId(owner) });
+      const savedSubs = await subs.find({}).toArray();
+      const savedHistory = await history.find({}).toArray();
+      for (const guest of [browser(), expired])
+        assert.equal((await request(guest, "password", "PUT", update)).status, 401);
+      assert.equal((await request(browser(), "password", "PUT", { name: "Alicia", ...update })).status, 401);
+      assert.equal((await request(other, "password", "PUT", update, "https://other.invalid")).status, 403);
+      assert.equal((await request(other, "password", "PUT", { password: "abcd", confirm: "abcd" })).status, 400);
+      assert.equal((await request(other, "password", "PUT", { ...update, confirm: "wrong" })).status, 400);
+      for (const injected of [{ id: bob }, { userId: bob }, { name: "BoB" }])
+        assert.equal((await request(other, "password", "PUT", { ...update, ...injected })).status, 400);
+      assert.equal((await request({ ...other, id: bob }, "password", "PUT", update)).status, 401);
+      assert.deepEqual(await db.collection("users").findOne({ _id: new ObjectId(owner) }), ownerBefore);
+      const stale = structuredClone(other);
+      const changed = await request(other, "password", "PUT", update);
+      assert.equal(changed.status, 200);
+      assert.deepEqual(changed.body, { ok: true });
+      assert.equal(changed.cookies.get(cookieName)?.value, "");
+      assert.equal(Number(changed.cookies.get(cookieName)?.expires), 0);
+      assert.equal(await db.collection("sessions").countDocuments({ userId: new ObjectId(owner) }), 0);
+      for (const previous of [stale, third, expired, other])
+        assert.equal((await request(previous, "dashboard")).status, 401);
+      assert.equal((await request(stale, "password", "PUT", update)).status, 401);
+      assert.equal((await devices.findOne({ endpoint: second.endpoint }))?.active, false);
+      assert.deepEqual(await db.collection("users").findOne({ _id: new ObjectId(bob) }), bobBefore);
+      assert.deepEqual(await subs.find({}).toArray(), savedSubs);
+      assert.deepEqual(await history.find({}).toArray(), savedHistory);
       assert.equal((await login(other, owner)).status, 401);
-      assert.equal((await login(other, owner, next)).status, 200);
+      assert.equal((await login(other, owner, fresh.trim())).status, 401);
+      assert.equal((await login(other, owner, fresh)).status, 200);
+      assert.equal((await login(browser(), bob)).status, 200);
     },
   );
+  await t.test("registration enforces five characters and login retains legacy short passwords", async () => {
+    const guest = browser();
+    assert.equal((await request(guest, "register", "POST", { name: "Short", password: "abcd" })).status, 400);
+    const created = await request(guest, "register", "POST", { name: "Five", password: "abcde" });
+    assert.equal(created.status, 201);
+    assert.equal((await login(guest, created.body.id, "abcde")).status, 200);
+    // Remove only this disposable fixture to preserve the capacity test below.
+    await db.collection("sessions").deleteMany({ userId: new ObjectId(created.body.id) });
+    await db.collection("users").deleteOne({ _id: new ObjectId(created.body.id) });
+    await db.collection<{ _id: string; count: number }>("appState").updateOne({ _id: "accounts-v1" }, { $inc: { count: -1 } });
+    const { hashPassword } = await import("../lib/auth");
+    const legacy = await db.collection("users").insertOne({
+      name: "Legacy", normalizedName: "legacy", passwordHash: await hashPassword("old"),
+      version: 1, createdAt: new Date(), updatedAt: new Date(),
+    });
+    assert.equal((await login(browser(), String(legacy.insertedId), "old")).status, 200);
+    await db.collection("sessions").deleteMany({ userId: legacy.insertedId });
+    await db.collection("users").deleteOne({ _id: legacy.insertedId });
+  });
   await t.test(
     "concurrent signups cannot exceed capacity, persistent throttles survive requests",
     async (check) => {

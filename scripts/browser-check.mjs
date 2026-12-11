@@ -20,7 +20,7 @@ try {
   const port = "31872",
     origin = "http://127.0.0.1:" + port;
   const password = randomUUID(),
-    fresh = randomUUID();
+    fresh = " a b ";
   const env = {
     ...process.env,
     MONGODB_URI: replica.getUri(),
@@ -286,11 +286,26 @@ try {
   await fill("name", "Updated Account");
   await click("Save name");
   await see("Name updated.");
-  await fill("current", password);
+  assert.equal(await page.locator('input[name="current"]').count(), 0);
+  assert.equal(await page.getByRole("button", { name: "Show Current password", exact: true }).count(), 0);
+  assert.equal(await page.locator('input[name="password"]').getAttribute("minlength"), "5");
+  assert.equal(await page.locator('input[name="password"]').getAttribute("maxlength"), "256");
+  await fill("password", "abcd");
+  await fill("confirm", "abcd");
+  assert.equal(await page.locator('input[name="password"]').evaluate(input => input.validity.tooShort), true);
+  await fill("password", fresh);
+  await fill("confirm", "wrong");
+  await click("Show New password");
+  await click("Hide New password");
+  await click("Show Confirm new password");
+  await click("Hide Confirm new password");
+  await click("Change password");
+  await see("New passwords do not match.");
   await fill("password", fresh);
   await fill("confirm", fresh);
   await click("Change password");
   await see("Password changed. Sign in with your new password.");
+  await see("After signing in, re-enable notifications on this device in the Notifications panel.");
   await fill("password", fresh);
   await click("Unlock dashboard");
   await page.getByRole("button", { name: "Account menu for Updated Account", exact: true }).waitFor();

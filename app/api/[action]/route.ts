@@ -19,7 +19,6 @@ import {
   verifyPassword,
   hashPassword,
   names,
-  validatePassword,
   withLogin,
 } from "@/lib/auth";
 import { database, setup, setupId } from "@/lib/db";
@@ -30,6 +29,7 @@ import { newSubscription, updateSubscription } from "@/lib/subscriptions";
 import { subscription, device, id } from "@/lib/input";
 import { scheduler, ledgerName, reminderSetupId, type Delivery } from "@/lib/scheduler";
 import { sendPush } from "@/lib/push";
+import { newPassword, passwordChange } from "@/lib/password";
 export const dynamic = "force-dynamic";
 export const runtime = "nodejs";
 type Params = { params: Promise<{ action: string }> };
@@ -81,7 +81,7 @@ async function handle(req: NextRequest, ctx: Params) {
       if (action === "register") {
         await throttle(db, "register");
         const body = z
-          .object({ name: z.string(), password })
+          .object({ name: z.string(), password: newPassword })
           .strict()
           .parse(await req.json());
         if (migration.count >= 5)
@@ -152,17 +152,9 @@ async function handle(req: NextRequest, ctx: Params) {
       let hash: string | undefined;
       if (action === "password") {
         await throttle(db, "password-" + userId);
-        const body = z
-          .object({ current: password, password, confirm: password })
-          .strict()
-          .parse(await req.json());
-        validatePassword(body.password);
-        if (body.password !== body.confirm)
-          return error("New passwords do not match.", 400);
-        if (!(await verifyPassword(body.current, user.passwordHash)))
-          return error("Current password is incorrect.", 400);
-        if (body.current === body.password)
-          return error("Choose a different new password.", 400);
+        const parsed = passwordChange.safeParse(await req.json());
+        if (!parsed.success) return error(parsed.error.issues[0].message, 400);
+        const body = parsed.data;
         hash = await hashPassword(body.password);
       }
       await revoke(db, login, !!hash, hash);

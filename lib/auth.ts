@@ -9,6 +9,7 @@ import {
 import type { Db, ObjectId, ClientSession, OptionalId } from "mongodb";
 import { z } from "zod";
 import { setup, setupId, transaction } from "./db";
+import { newPassword, passwordHelp } from "./password";
 
 export const cookieName = "sa_account";
 export const installCookie = "sa_install";
@@ -61,8 +62,8 @@ export function names(value: unknown) {
   return { name, normalizedName: name.normalize("NFKC").trim().toLowerCase() };
 }
 export function validatePassword(value: string) {
-  if (value.length < 10 || value.length > 256)
-    throw new Problem(400, "Use 10–256 characters for your password.");
+  if (!newPassword.safeParse(value).success)
+    throw new Problem(400, passwordHelp);
 }
 function derive(password: string, salt: string) {
   return new Promise<Buffer>((resolve, reject) =>

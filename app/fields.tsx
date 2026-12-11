@@ -1,5 +1,6 @@
 "use client";
 import { useState, useId } from "react";
+import { passwordMin, passwordMax } from "@/lib/password";
 export function Password({
   name = "password",
   label = "Password",
@@ -21,8 +22,8 @@ export function Password({
           required
           autoComplete={fresh ? "new-password" : "current-password"}
           type={show ? "text" : "password"}
-          minLength={fresh ? 10 : 1}
-          maxLength={fresh ? 256 : 1024}
+          minLength={fresh ? passwordMin : 1}
+          maxLength={fresh ? passwordMax : 1024}
         />
         <button
           type="button"

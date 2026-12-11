@@ -3,6 +3,7 @@ import { useEffect, useState } from "react";
 import { api, bounded, message } from "./client";
 import { Name, Password, changed, tabId } from "./fields";
 import Dashboard from "./dashboard";
+import { newPassword, passwordHelp } from "@/lib/password";
 // Prove possession of a pre-migration push registration without prompting for permission.
 async function existingPush() {
   try {
@@ -120,6 +121,9 @@ export default function Home() {
           </p>
         </header>
         {notice && <p role="status">{notice}</p>}
+        {notice === "Password changed. Sign in with your new password." && (
+          <p>After signing in, re-enable notifications on this device in the Notifications panel.</p>
+        )}
         {error && <p role="alert">{error}</p>}
         {!list ? (
           error ? (
@@ -136,6 +140,8 @@ export default function Home() {
               void go(async () => {
                 const password = values.get("password");
                 if (create) {
+                  const parsed = newPassword.safeParse(password);
+                  if (!parsed.success) throw Error(parsed.error.issues[0].message);
                   const { id } = await api<{ id: string }>("register", "POST", {
                     name: values.get("name"),
                     password,
@@ -163,7 +169,7 @@ export default function Home() {
             <Password fresh={create} />
             {create && (
               <small>
-                Use 10–256 characters. Save your password somewhere safe. Email
+                {passwordHelp} Save your password somewhere safe. Email
                 recovery is unavailable.
               </small>
             )}
