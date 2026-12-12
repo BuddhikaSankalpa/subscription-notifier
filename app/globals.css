@@ -619,3 +619,23 @@ form,
     display: none;
   }
 }
+
+.app-tabs { display: flex; gap: .5rem; margin-block: 1rem 1.75rem; }
+.app-tabs button { flex: 1; }
+.app-tabs button[aria-pressed="true"] { background: var(--accent); color: #163325; border-color: var(--accent); }
+.private-details { min-width: 0; }
+.private-details h1 { font-size: clamp(2.2rem, 7vw, 3.6rem); margin-bottom: .7rem; }
+.private-details .section-head { flex-wrap: wrap; gap: 1rem; }
+.private-details .section-head > div { min-width: 0; flex: 1 1 16rem; }
+.private-details p, .private-details h2 { overflow-wrap: anywhere; }
+.private-search { display: flex; align-items: end; flex-wrap: wrap; gap: .75rem; }
+.private-search label { flex: 1 1 15rem; min-width: 0; }
+.private-list { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(100%, 20rem), 1fr)); gap: 1rem; }
+.private-username { color: var(--muted); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; margin-block: .6rem; }
+.private-dialog { width: min(36rem, calc(100vw - 2rem)); max-height: calc(100dvh - 2rem); overflow-y: auto; }
+.private-dialog form, .private-dialog label, .private-dialog input { min-width: 0; }
+.private-dialog textarea { width: 100%; min-width: 0; resize: vertical; font: inherit; color: var(--ink); background: var(--paper); border: 1px solid var(--line); border-radius: .65rem; padding: .6rem .8rem; white-space: pre-wrap; }
+.private-dialog textarea:focus-visible { outline: 3px solid #5c9f44; outline-offset: 3px; }
+.private-dialog .actions { flex-wrap: wrap; }
+
+.private-notes { display: grid; gap: .4rem; }

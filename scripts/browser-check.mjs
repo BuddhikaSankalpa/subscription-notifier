@@ -1,7 +1,7 @@
 // Run after a production build. All test data lives in a disposable replica set.
 import { MongoMemoryReplSet } from "mongodb-memory-server-core";
 import { chromium } from "playwright-core";
-import { randomUUID } from "node:crypto";
+import { randomUUID, randomBytes } from "node:crypto";
 import { spawn, execFileSync } from "node:child_process";
 import { mkdtempSync, mkdirSync, writeFileSync, unlinkSync, rmdirSync } from "node:fs";
 import { tmpdir } from "node:os";
@@ -27,6 +27,7 @@ try {
     MONGODB_DB_NAME: "fixture",
     APP_ORIGIN: origin,
     AUTH_SECRET: randomUUID(),
+    PRIVATE_DETAILS_ENCRYPTION_KEY: randomBytes(32).toString("base64"),
     CRON_SECRET: randomUUID(),
     NODE_ENV: "production",
     VAPID_SUBJECT: "",
@@ -211,7 +212,7 @@ try {
   await page.keyboard.press("Space");
   await page.keyboard.press("Tab");
   assert.equal(await accountTrigger.getAttribute("aria-expanded"), "false");
-  assert.ok(await focused(page.getByRole("button", { name: "＋ Add subscription", exact: true })), "Tab exits to dashboard");
+  assert.ok(await focused(page.getByRole("button", { name: "Subscriptions", exact: true })), "Tab exits to app navigation");
   await accountTrigger.click();
   await page.getByRole("button", { name: "＋ Add subscription", exact: true }).focus();
   assert.equal(await accountTrigger.getAttribute("aria-expanded"), "false", "Outside focus closes menu");
@@ -281,6 +282,89 @@ try {
   await see("2 days before renewal");
   await click("Edit"); await click("Cancel");
   console.log("Mobile Add/Edit, multiple values, validation, mode switching, hidden-value exclusion and layout passed.");
+  await click("Private Details");
+  await see("No private details yet. Add an entry to get started.");
+  await click("Add detail");
+  const privateDialog = page.getByRole("dialog");
+  await privateDialog.getByLabel("Title", { exact: true }).fill("Private fixture 🔐");
+  await click("Save detail");
+  await see("Enter a title and at least one detail. Check the field length limits.");
+  await privateDialog.getByLabel("Username / Email", { exact: true }).fill("fixture@example.invalid");
+  const savedPassword = "  fixture 密碼  ";
+  await privateDialog.locator('input[name="detailPassword"]').fill(savedPassword);
+  await privateDialog.getByLabel("Notes", { exact: true }).fill("Line one\n<script>plain text</script>");
+  await click("Save detail");
+  await see("Private fixture 🔐");
+  const privateCard = page.locator(".private-list article");
+  assert.equal(await privateCard.count(), 1);
+  assert.equal((await privateCard.innerText()).includes(savedPassword), false);
+  await page.getByRole("searchbox").fill("not found"); await click("Search");
+  await see("No matching details.");
+  await page.getByRole("searchbox").fill("FIXTURE@EXAMPLE"); await click("Search");
+  await privateCard.getByRole("button", { name: "View", exact: true }).click();
+  const detailPassword = privateDialog.locator('input[name="detailPassword"]');
+  await detailPassword.waitFor();
+  assert.equal(await detailPassword.inputValue(), savedPassword);
+  assert.equal(await detailPassword.getAttribute("type"), "password");
+  assert.equal(await privateDialog.locator("script").count(), 0);
+  await click("Show detail password"); assert.equal(await detailPassword.getAttribute("type"), "text");
+  await click("Hide detail password"); assert.equal(await detailPassword.getAttribute("type"), "password");
+  await page.context().grantPermissions(["clipboard-read", "clipboard-write"]);
+  await click("Copy password"); await see("Password copied.");
+  assert.equal(await page.evaluate(() => navigator.clipboard.readText()), savedPassword);
+  await page.evaluate(() => { window.fixtureCopy = navigator.clipboard.writeText.bind(navigator.clipboard); navigator.clipboard.writeText = async () => { throw Error("fixture"); }; });
+  await click("Copy password"); await see("Could not copy. Reveal the password and copy it manually.");
+  await page.evaluate(() => { navigator.clipboard.writeText = window.fixtureCopy; delete window.fixtureCopy; });
+  for (const width of [320, 390, 1280]) {
+    await page.setViewportSize({ width, height: 850 }); await fits();
+    await page.screenshot({ path: `test-results/private-details-${width}.png`, fullPage: true });
+  }
+  await click("Edit detail" );
+  await privateDialog.getByLabel("Notes", { exact: true }).fill("Edited\nmultiline fixture");
+  await click("Save detail"); await see("Private fixture 🔐");
+  await privateCard.getByRole("button", { name: "View", exact: true }).click();
+  await privateDialog.getByLabel("Notes", { exact: true }).waitFor();
+  assert.equal(await privateDialog.getByLabel("Notes", { exact: true }).inputValue(), "Edited\nmultiline fixture");
+  await click("Show detail password");
+  await page.evaluate(() => { Object.defineProperty(document, "visibilityState", { configurable: true, get: () => "hidden" }); document.dispatchEvent(new Event("visibilitychange")); });
+  assert.equal(await page.locator('input[name="detailPassword"]').count(), 0);
+  assert.equal(await privateCard.count(), 0);
+  await page.evaluate(() => { delete document.visibilityState; document.dispatchEvent(new Event("visibilitychange")); });
+  await see("Private fixture 🔐");
+  // Hold an old-account response and switch away before releasing it.
+  let releaseResponse, markHeld;
+  const held = new Promise(resolve => { markHeld = resolve; });
+  await page.route("**/api/private-details", async route => {
+    const data = route.request().postDataJSON();
+    if (data.operation !== "view") return route.continue();
+    const response = await route.fetch();
+    await new Promise(resolve => { releaseResponse = resolve; markHeld(); });
+    await route.fulfill({ response }).catch(() => {});
+  });
+  await privateCard.getByRole("button", { name: "View", exact: true }).click();
+  await held;
+  await click("Close" );
+  await accountAction("Switch account / Log out");
+  releaseResponse();
+  await page.unroute("**/api/private-details");
+  await see("Choose an account");
+  await page.getByText("Fixture Owner", { exact: true }).click();
+  await fill("password", password); await click("Unlock dashboard");
+  await see("Renewal calendar"); await click("Private Details");
+  await see("No private details yet. Add an entry to get started.");
+  assert.equal(await page.getByText("Private fixture 🔐", { exact: true }).count(), 0);
+  assert.equal(await page.locator('input[name="detailPassword"]').count(), 0);
+  await accountAction("Switch account / Log out");
+  await see("Choose an account"); await page.getByText(longName, { exact: true }).click();
+  await fill("password", password); await click("Unlock dashboard"); await see("Renewal calendar");
+  await click("Private Details"); await see("Private fixture 🔐");
+  await privateCard.getByRole("button", { name: "Delete", exact: true }).click();
+  await click("Cancel"); assert.equal(await privateCard.count(), 1);
+  await privateCard.getByRole("button", { name: "Delete", exact: true }).click();
+  await click("Confirm delete"); await see("No private details yet. Add an entry to get started.");
+  await page.setViewportSize({ width: 375, height: 812 });
+  await click("Subscriptions"); await see("Renewal calendar");
+  console.log("Private Details mobile/desktop CRUD, search, masking, copy success/failure, background clearing and delayed-response account isolation passed.");
   await accountAction("Account settings");
   await fits();
   await fill("name", "Updated Account");

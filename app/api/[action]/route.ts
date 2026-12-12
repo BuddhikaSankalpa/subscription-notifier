@@ -30,6 +30,7 @@ import { subscription, device, id } from "@/lib/input";
 import { scheduler, ledgerName, reminderSetupId, type Delivery } from "@/lib/scheduler";
 import { sendPush } from "@/lib/push";
 import { newPassword, passwordChange } from "@/lib/password";
+import { privateDetails } from "@/lib/private-details";
 export const dynamic = "force-dynamic";
 export const runtime = "nodejs";
 type Params = { params: Promise<{ action: string }> };
@@ -132,6 +133,7 @@ async function handle(req: NextRequest, ctx: Params) {
     // Reject stale tabs after the browser cookie changes. Never use this header as authority.
     if (req.headers.get("x-account") !== String(userId))
       return error("Account changed. Sign in again.", 401);
+    if (action === "private-details") return reply(await privateDetails(db, login, req));
     if (action === "name" && method === "PUT") {
       const fields = names(
         z
@@ -288,6 +290,7 @@ async function handle(req: NextRequest, ctx: Params) {
     return error("Unknown operation.", 404);
   } catch (e) {
     if (e instanceof Problem) return error(e.message, e.status);
+    if (action === "private-details") return error("Private Details could not be accessed. Please retry or ask the app owner to check configuration.", 503);
     if (e instanceof MongoServerError && e.code === 11000)
       return error(
         action === "device"

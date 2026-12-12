@@ -53,6 +53,7 @@ export function Name({ initial = "" }: { initial?: string }) {
 }
 export const tabId = Math.random().toString(36);
 export function changed() {
+  window.dispatchEvent(new Event("private-details-clear"));
   if ("BroadcastChannel" in window) {
     const channel = new BroadcastChannel("account-change");
     channel.postMessage(tabId);

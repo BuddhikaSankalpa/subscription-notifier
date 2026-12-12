@@ -7,6 +7,7 @@
   },
   "scripts": {
     "setup": "node scripts/setup.mjs",
+    "setup:private-details": "node scripts/setup-private-details.mjs",
     "migrate": "node --conditions=react-server --import tsx scripts/migrate.ts",
     "migrate:reminders": "node --conditions=react-server --import tsx scripts/migrate-reminders.ts",
     "dev": "next dev",

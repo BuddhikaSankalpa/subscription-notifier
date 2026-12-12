@@ -54,7 +54,11 @@ export default function Home() {
     start().catch((e) => {
       if (live) setError(message(e));
     });
-    const reload = () => location.replace("/");
+    const reload = () => {
+      window.dispatchEvent(new Event("private-details-clear"));
+      open(false); setMine("");
+      location.replace("/");
+    };
     const show = (e: PageTransitionEvent) => {
       if (e.persisted) reload();
     };
@@ -70,8 +74,11 @@ export default function Home() {
       if (document.visibilityState !== "visible" || !q.has("dashboard")) return;
       try {
         const session = await api<{ id: string | null }>("session");
-        if (live && session.id !== q.get("dashboard"))
+        if (live && session.id !== q.get("dashboard")) {
+          window.dispatchEvent(new Event("private-details-clear"));
+          open(false); setMine("");
           location.replace("/?expired=1");
+        }
       } catch {
         if (live) reload();
       }
@@ -85,7 +92,7 @@ export default function Home() {
       window.removeEventListener("pageshow", show);
     };
   }, []);
-  if (privatePage) return <Dashboard accountId={mine} />;
+  if (privatePage) return <Dashboard key={mine} accountId={mine} />;
   async function go(fn: () => Promise<void>) {
     setBusy(true);
     setError("");

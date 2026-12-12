@@ -5,6 +5,7 @@ import Settings from "./settings";
 import { changed } from "./fields";
 import Notifications from "./notifications";
 import AccountMenu from "./account-menu";
+import PrivateDetails from "./private-details";
 import { reminderLabel, type ReminderConfig } from "@/lib/reminders";
 import { subscription } from "@/lib/input";
 type Fields = ReminderConfig & {
@@ -47,6 +48,7 @@ const defaults: Fields = {
 };
 export default function Dashboard({ accountId }: { accountId: string }) {
   const [settings, setSettings] = useState(false);
+  const [tab, setTab] = useState("subscriptions");
   const [data, setData] = useState<Data>(),
     [err, setErr] = useState(""),
     [busy, setBusy] = useState(false),
@@ -109,12 +111,19 @@ export default function Dashboard({ accountId }: { accountId: string }) {
           busy={busy}
           onSettings={() => setSettings(true)}
           onLogout={() => void act(async () => {
+            window.dispatchEvent(new Event("private-details-clear"));
+            setTab("subscriptions");
             await api("logout", "POST");
             changed();
             location.replace("/");
           })}
         />
       </header>
+      <nav className="app-tabs" aria-label="App sections">
+        <button aria-pressed={tab === "subscriptions"} onClick={() => setTab("subscriptions")}>Subscriptions</button>
+        <button aria-pressed={tab === "private"} onClick={() => setTab("private")}>Private Details</button>
+      </nav>
+      {tab === "private" ? <PrivateDetails key={accountId} accountId={accountId} /> : <>
       <section className="hero">
         <p className="eyebrow">
           {data ? date(data.today) : "Monthly calendar"} · Colombo
@@ -399,6 +408,7 @@ export default function Dashboard({ accountId }: { accountId: string }) {
           </div>
         </div>
       </dialog>
+      </>}
     </main>
   );
 }

@@ -30,9 +30,13 @@ export async function api<T = Record<string, unknown>>(
   method = "GET",
   data?: unknown,
   account?: string,
+  signal?: AbortSignal,
 ): Promise<T> {
   const push = action === "device" || action === "test";
   const controller = new AbortController();
+  const abort = () => controller.abort();
+  signal?.addEventListener("abort", abort, { once: true });
+  if (signal?.aborted) controller.abort();
   async function request() {
     const res = await fetch("/api/" + action, {
       method,
@@ -53,14 +57,17 @@ export async function api<T = Record<string, unknown>>(
       },
       body: data === undefined ? undefined : JSON.stringify(data),
     });
+    if (controller.signal.aborted) throw new RequestError("Request cancelled.");
     if (
       res.type === "opaqueredirect" ||
       res.redirected ||
       (res.status >= 300 && res.status < 400) ||
       (res.status === 401 && action !== "login")
     ) {
-      if (action !== "login" && typeof window !== "undefined")
+      if (action !== "login" && typeof window !== "undefined") {
+        window.dispatchEvent(new Event("private-details-clear"));
         location.replace("/?expired=1");
+      }
       throw new RequestError(
         "Session expired or redirected. Sign in again.",
         401,
@@ -126,6 +133,7 @@ export async function api<T = Record<string, unknown>>(
       "Network request failed. Check your connection and try again.",
     );
   } finally {
+    signal?.removeEventListener("abort", abort);
     controller.abort();
   }
 }

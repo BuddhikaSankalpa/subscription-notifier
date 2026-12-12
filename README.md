@@ -114,3 +114,49 @@ Run `npm run typecheck`, `npm test`, `npm run build`, then `npm run test:browser
 For interactive checks, use a separate development/staging database and the explicit migrations. In Add subscription, set renewal day 15 and days-before values 7, 3 and 1; check the summary and next date. Edit the same item, choose Alert date and enter 5, 10 and 13; confirm only those monthly dates remain. Switch back, verify one default row, try an empty or duplicate row, remove extra rows and test Cancel. In February, try dates 29, 30 and 31 and check one last-day alert. New configurations start tomorrow, as the form explains.
 
 Use the dashboard's read-only reminder preview to inspect today's eligible devices for the signed-in account; recently saved schedules intentionally have no historical catches. For repeatable scheduler checks without waiting, `tests/scheduler.test.ts` injects a clock into `scheduler` and mocks delivery, including the 8th/12th/14th, fixed dates, retries, concurrent runs, settings edits and an outage catch-up. Do not run the protected live cron as a read-only test: it sends real pushes. Production migration/cutover, the actual Vercel invocation, and physical iPhone/Android notifications and taps remain manual checks after deployment. Provider acceptance alone does not establish physical delivery.
+
+## Private Details
+
+Signed-in accounts can open **Private Details** beside Subscriptions, with no additional login. Add, view, edit, delete, and search entries by title or username. Titles are required, along with at least one detail field. Passwords retain their exact content, including spaces. The existing account password policy and account settings are unchanged.
+
+### Explicit key setup and Vercel configuration
+
+From the project directory, run:
+
+```powershell
+npm run setup:private-details
+```
+
+This explicit command generates a cryptographically random key only when no key is configured, appends it to ignored `.env.local`, preserves all existing settings, and prints confirmation without the key. Invalid or conflicting existing keys stop setup. The application, build, and deployment never generate a replacement. The generic `npm run setup` does not generate this key.
+
+`PRIVATE_DETAILS_ENCRYPTION_KEY` is a **server-only secret containing canonical standard Base64 encoding of exactly 32 random bytes** (44 characters, ending in `=`). It is independent of AUTH_SECRET, CRON_SECRET, VAPID, database credentials, and account passwords. Do not use a NEXT_PUBLIC_ prefix.
+
+Privately open `.env.local` in your trusted editor, locate `PRIVATE_DETAILS_ENCRYPTION_KEY`, and copy its value without surrounding quotes. Do not paste the file or key into chat, terminals, screenshots, tickets, or source control. In the intended Vercel project's **Settings → Environment Variables**, add that exact name and value for **Production** and choose type **Secret** (older dashboards call this **Sensitive**). Preserve it across deployments. See [Vercel Config and Secret types](https://vercel.com/changelog/environment-variables-now-use-config-and-secret-types). After reviewing and pushing this code yourself, redeploy to apply the environment variable. This task does not deploy, configure Vercel, or change production data. Development/preview environments must use isolated databases and their own compatible keys; never connect an untrusted preview deployment to production data. Missing or malformed keys disable only Private Details, with a configuration error; Subscriptions remains available.
+
+### Storage, limits, and privacy
+
+Node.js AES-256-GCM encrypts the complete validated content JSON (title, username, password, notes) before MongoDB storage. Every create/edit uses a fresh random 12-byte IV and stores a 16-byte authentication tag. Additional authenticated data binds the payload to `privateDetails`, owner ID, record ID, encryption/schema version `1`, and key identifier `primary-v1`. Ownership is checked before decryption. Unsupported versions/key IDs, incorrect keys, and failed tag verification fail closed, including edits/deletes of unreadable records. Login passwords continue using the existing scrypt hashes.
+
+The new `privateDetails` collection stores only `_id`, `userId`, `encryptionVersion`, `keyId`, `iv`, `authTag`, `ciphertext`, `createdAt`, and `updatedAt`. A `userId/updatedAt` index is created lazily on first use. `privateDetailsLimits` stores only owner ID and an atomic entry counter to enforce **100 entries per account**, including concurrent creates from different sessions. No existing migration, account, subscription, scheduling, or push configuration needs changing.
+
+The authenticated POST `/api/private-details` endpoint accepts strict bodies with `operation` (`list`, `view`, `create`, `edit`, `delete`), a record `id` where needed, and `content` for writes. List takes `search` in the JSON body, never the URL. It decrypts at most 100 owner-scoped records in server memory, searches only title/username, and returns only `{id,title,username}` summaries. Passwords/notes are fetched only when opening a record; they are excluded from list responses. No plaintext search index or deterministic field hashes exist. Limits: title 160, username 320, password 2048, notes 8000 UTF-16 code units; request bodies are streamed with a 64 KiB cap. User-provided account IDs cannot select an owner. Existing verified sessions, stale-tab account checks, transaction/session-revocation checks, same-origin validation, and no-store API responses apply.
+
+The UI keeps decrypted content only in transient component memory. It aborts/ignores superseded requests and clears details on logout, account change, authentication failure, settings navigation, backgrounding, and tab navigation. Passwords start masked and hide after 20 seconds; backgrounding clears the open form. The service worker remains network-only with no fetch handler or response cache, and details never enter localStorage, sessionStorage, IndexedDB, analytics, or notifications. Copy feedback contains no secret values. Clipboard failures are handled; the application does not erase or promise to erase the system clipboard. Notes render as plain text.
+
+### Backups and future rotation
+
+**Losing the key makes existing encrypted entries unreadable.** Back up the key separately from database backups using a trusted password/secret manager and restricted access. A restorable database backup requires its corresponding key; test recovery only in an isolated trusted environment. Local and production environments accessing the same encrypted database need compatible keys. Do not regenerate a key to repair an error or assume an old deployment can read a new key's records.
+
+Future rotation must be an explicit, reviewed migration with a backup/restore rehearsal: retain old and new keys privately, add a server-side key-ID registry, decrypt each owner/record-bound envelope with its recorded old key/version, then re-encrypt with the new key ID and a fresh IV/AAD. Verify counts and successful reads before retiring old keys. Preserve old keys for retained backups. No rotation, destructive overwrite, or automatic migration is implemented here.
+
+Application-level encryption protects against database-only exposure. A compromised application server or authenticated account may still expose content. This feature is not end-to-end encrypted and has not received an independent cryptographic audit.
+
+### Verification and two-account review
+
+Run `npm test`, `npm run typecheck`, `npm run build`, then `npm run test:browser`. Tests use disposable loopback MongoDB replica sets and fake credentials/keys; browser checks run the production build against a disposable database. They do not modify live family records, secrets, or Atlas data.
+
+- In an isolated test environment, sign into account A. Add Unicode text, multiline notes, and a password with leading/trailing spaces. Search title/username, open, reveal/hide/copy, edit, cancel deletion, then confirm deletion of a disposable entry. Check narrow phone and desktop layouts.
+- With a second account B, verify A's entries and searches are absent. Requests using A's record ID must return the same 404 as a nonexistent record; changing account headers or supplying `userId` must fail. The public account chooser must show no detail data or counts.
+- Reveal/open an A entry, background the page, navigate to Subscriptions, log out, switch to B, and return using browser Back. No A content should remain. Repeat with a delayed A response in flight and with an expired/revoked session. Verify password changes still revoke sessions and clear open details.
+- Inspect only disposable database documents to confirm no plaintext fields, a fresh IV after edits, and the owner index. Test missing/malformed configuration, a wrong key, and modified ciphertext against disposable copies; errors must stay sanitized while Subscriptions continues working.
+- Verify real iPhone/Android PWA background/resume, device clipboard permission behavior, and existing notification delivery separately. Automated tests do not establish real-device push delivery or independently audit cryptographic security.
